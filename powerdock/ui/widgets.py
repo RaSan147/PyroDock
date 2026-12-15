@@ -328,6 +328,7 @@ class Pill(QPushButton):
         self.setObjectName("Pill")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(24)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._label = label
         self._status = status
         self._stable_width = 0
@@ -368,13 +369,24 @@ class DragGrip(DragLabel):
 
 
 class Header(QWidget):
+    pill_bar_context_menu_requested = Signal(QPoint)
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedHeight(50)
 
         self._logo = DragGrip()
 
-        self._pills = QHBoxLayout()
+        self._pill_bar = QWidget(self)
+        self._pill_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._pill_bar.setToolTip("Right-click to choose visible pills")
+        self._pill_bar.setAccessibleName("Pill visibility options")
+        self._pill_bar.customContextMenuRequested.connect(
+            lambda pos: self.pill_bar_context_menu_requested.emit(
+                self._pill_bar.mapToGlobal(pos)
+            )
+        )
+        self._pills = QHBoxLayout(self._pill_bar)
         self._pills.setContentsMargins(0, 0, 0, 0)
         self._pills.setSpacing(6)
 
@@ -416,7 +428,7 @@ class Header(QWidget):
         center = QVBoxLayout()
         center.setContentsMargins(0, 0, 0, 0)
         center.setSpacing(2)
-        center.addLayout(self._pills)
+        center.addWidget(self._pill_bar)
         center.addWidget(self._details)
 
         self._chevron = QPushButton()
@@ -432,8 +444,7 @@ class Header(QWidget):
         outer.setContentsMargins(8, 4, 5, 3)
         outer.setSpacing(6)
         outer.addWidget(self._logo)
-        outer.addLayout(center, 0)
-        outer.addStretch(1)
+        outer.addLayout(center, 1)
         outer.addWidget(self._chevron)
 
     @property

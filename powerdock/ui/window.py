@@ -71,12 +71,16 @@ class DockWindow(QWidget):
         m = QMenu(self)
         m.addAction("Collapse" if self._expanded else "Expand", self._toggle_expanded)
         m.addSeparator()
+        pills_menu = m.addMenu("Pills")
+        self._add_pill_actions(pills_menu)
+        m.addSeparator()
         m.addAction("Quit", self.close)
         m.exec(event.globalPos())
 
     def _build_shell(self) -> None:
         self._header = Header()
         self._header.chevron.clicked.connect(self._toggle_expanded)
+        self._header.pill_bar_context_menu_requested.connect(self._show_pill_menu)
 
         self._tiles_host = QWidget()
         self._tiles_layout = QVBoxLayout(self._tiles_host)
@@ -172,7 +176,7 @@ class DockWindow(QWidget):
                 continue
             label, status = plugin.header_text()
             pill.update_state(label, status)
-            pill.setVisible(bool(label))
+            pill.setVisible(bool(label) and self._pill_enabled(plugin.id))
             if not subtext:
                 subtext = plugin.header_subtext()
                 if subtext:
@@ -191,6 +195,32 @@ class DockWindow(QWidget):
         self._header.set_temperature(temperature)
         self._header.set_network_rates(network_rates)
         self._header.set_currency(currency_text, currency_value)
+
+    def _set_pill_enabled(self, plugin_id: str, enabled: bool) -> None:
+        self._config.set(bool(enabled), "window", "pills", plugin_id)
+        pill = self._pills.get(plugin_id)
+        if pill is not None:
+            pill.setVisible(bool(pill.text()) and enabled)
+
+    def _pill_enabled(self, plugin_id: str) -> bool:
+        return self._config.get("window", "pills", plugin_id, default=False) is True
+
+    def _add_pill_actions(self, menu: QMenu) -> None:
+        for plugin in self._plugins:
+            action = menu.addAction(f"Show {plugin.name} pill")
+            action.setCheckable(True)
+            action.setChecked(self._pill_enabled(plugin.id))
+            action.toggled.connect(
+                lambda enabled, plugin_id=plugin.id: self._set_pill_enabled(
+                    plugin_id, enabled
+                )
+            )
+        menu.setEnabled(bool(self._plugins))
+
+    def _show_pill_menu(self, global_pos) -> None:
+        menu = QMenu(self)
+        self._add_pill_actions(menu)
+        menu.exec(global_pos)
 
     def _show_only_plugin(self, plugin_id: str | None) -> None:
         self._active_plugin_id = plugin_id

@@ -119,6 +119,8 @@ class CurrencyPlugin(Plugin):
     def header_currency(self) -> str:
         if self._result:
             return self._copy_value
+        if not self._source and not self._target and self._amount is None:
+            return ""
         if self._currency_list_error and not self._currencies:
             return "Currencies unavailable"
         if not self._source or not self._target:
