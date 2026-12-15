@@ -48,11 +48,23 @@ class Plugin(QObject, metaclass=PluginMeta):
         """Return optional secondary header text."""
         return ""
 
+    def header_subtext_value(self) -> str:
+        """Return the raw value copied from the secondary header text."""
+        return self.header_subtext()
+
+    def header_currency(self) -> str:
+        """Return optional converted currency text for the secondary header."""
+        return ""
+
+    def header_currency_value(self) -> str:
+        """Return the raw converted value copied from the secondary header."""
+        return ""
+
     def header_network_rates(self) -> tuple[str, str] | None:
         """Return optional formatted download and upload rates."""
         return None
 
-    def header_temperature(self) -> str | None:
+    def header_gpu_temperature(self) -> str | None:
         """Return an optional temperature for the secondary header line."""
         return None
 

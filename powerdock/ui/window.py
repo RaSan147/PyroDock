@@ -28,10 +28,10 @@ from .widgets import Header, Pill, ResizeHandle, Tile
 
 log = logging.getLogger(__name__)
 
-COLLAPSED_HEIGHT = 56
-TILE_GAP = 6
-MIN_EXPANDED_HEIGHT = 140
-DEFAULT_EXPANDED_HEIGHT = 260
+COLLAPSED_HEIGHT = 50
+TILE_GAP = 5
+MIN_EXPANDED_HEIGHT = 130
+DEFAULT_EXPANDED_HEIGHT = 240
 MIN_WIDTH = 320
 DEFAULT_WIDTH = 440
 MAX_WIDTH = 680
@@ -80,7 +80,7 @@ class DockWindow(QWidget):
 
         self._tiles_host = QWidget()
         self._tiles_layout = QVBoxLayout(self._tiles_host)
-        self._tiles_layout.setContentsMargins(8, 0, 8, 8)
+        self._tiles_layout.setContentsMargins(6, 0, 6, 6)
         self._tiles_layout.setSpacing(TILE_GAP)
 
         self._scroll = QScrollArea()
@@ -95,11 +95,11 @@ class DockWindow(QWidget):
 
         self._footer = QWidget()
         footer = QHBoxLayout(self._footer)
-        footer.setContentsMargins(0, 0, 6, 2)
+        footer.setContentsMargins(0, 0, 5, 2)
         footer.addStretch(1)
         self._size_grip = ResizeHandle(self._footer)
         footer.addWidget(self._size_grip)
-        self._footer.setFixedHeight(36)
+        self._footer.setFixedHeight(32)
         self._footer.setVisible(False)
 
         self._root_layout = QVBoxLayout(self)
@@ -161,6 +161,9 @@ class DockWindow(QWidget):
 
     def _refresh_pills(self) -> None:
         subtext = ""
+        subtext_value = ""
+        currency_text = ""
+        currency_value = ""
         network_rates: tuple[str, str] | None = None
         temperature = None
         for plugin in self._plugins:
@@ -172,15 +175,22 @@ class DockWindow(QWidget):
             pill.setVisible(bool(label))
             if not subtext:
                 subtext = plugin.header_subtext()
+                if subtext:
+                    subtext_value = plugin.header_subtext_value()
+            current_currency = plugin.header_currency()
+            if current_currency:
+                currency_text = current_currency
+                currency_value = plugin.header_currency_value()
             rates = plugin.header_network_rates()
             if rates is not None:
                 network_rates = rates
-            current_temperature = plugin.header_temperature()
+            current_temperature = plugin.header_gpu_temperature()
             if current_temperature is not None:
                 temperature = current_temperature
-        self._header.set_ip(subtext)
+        self._header.set_ip(subtext, subtext_value)
         self._header.set_temperature(temperature)
         self._header.set_network_rates(network_rates)
+        self._header.set_currency(currency_text, currency_value)
 
     def _show_only_plugin(self, plugin_id: str | None) -> None:
         self._active_plugin_id = plugin_id
@@ -221,7 +231,7 @@ class DockWindow(QWidget):
             COLLAPSED_HEIGHT
             + sum(t.height() for t in visible_tiles)
             + max(0, len(visible_tiles) - 1) * TILE_GAP
-            + 8
+            + 6
             + self._footer.height()
         )
         area = self._screen_work_area()
@@ -264,7 +274,7 @@ class DockWindow(QWidget):
         order = (self._footer, self._scroll, self._header) if upward else (self._header, self._scroll, self._footer)
         for w in order:
             self._root_layout.addWidget(w)
-        self._tiles_layout.setContentsMargins(8, 8, 8, 0) if upward else self._tiles_layout.setContentsMargins(8, 0, 8, 8)
+        self._tiles_layout.setContentsMargins(6, 6, 6, 0) if upward else self._tiles_layout.setContentsMargins(6, 0, 6, 6)
         self._size_grip.set_upward(upward)
 
     def _animate_height(self, target_height: int, animated: bool, target_y: int | None = None) -> None:

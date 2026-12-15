@@ -125,7 +125,7 @@ class GpuPlugin(Plugin):
         color = "success" if pct < 40 else "warning" if pct < 75 else "danger"
         return (f"GPU {pct_text}% · {vram_used_text}/{vram_total_text}G", color)
 
-    def header_temperature(self) -> str | None:
+    def header_gpu_temperature(self) -> str | None:
         temperature = (
             None if self._last_snap is None else self._last_snap["temperature_c"]
         )

@@ -199,6 +199,13 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
                 p.drawLine(QPointF(2.2 * m, pos * m), QPointF(4.0 * m, pos * m))
                 p.drawLine(QPointF(12.0 * m, pos * m), QPointF(13.8 * m, pos * m))
 
+        elif name == "monitor":
+            p.drawRoundedRect(
+                QRectF(1.8 * m, 2.5 * m, 12.4 * m, 9.0 * m), 1.2 * m, 1.2 * m
+            )
+            p.drawLine(QPointF(8.0 * m, 11.5 * m), QPointF(8.0 * m, 14.0 * m))
+            p.drawLine(QPointF(5.3 * m, 14.0 * m), QPointF(10.7 * m, 14.0 * m))
+
         elif name == "activity":
             pts = [
                 QPointF(2.0 * m, 8.5 * m),

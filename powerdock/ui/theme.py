@@ -40,7 +40,7 @@ QPushButton {{
     background-color: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 7px;
-    padding: 4px 10px;
+    padding: 3px 8px;
     color: {Colors.TEXT_PRIMARY};
 }}
 QPushButton:hover {{
@@ -67,10 +67,10 @@ QPushButton#ActionButton:pressed {{
 QPushButton#Pill {{
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 11px;
-    padding: 4px 10px 4px 8px;
+    border-radius: 12px;
+    padding: 2px 8px 2px 7px;
     color: {Colors.TEXT_PRIMARY};
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 500;
     text-align: left;
 }}
@@ -79,8 +79,8 @@ QPushButton#Pill:hover {{
     border: 1px solid rgba(255, 255, 255, 0.14);
 }}
 QScrollBar:vertical {{
-    width: 6px;
-    margin: 6px 2px 6px 0;
+    width: 5px;
+    margin: 5px 2px 5px 0;
     background: transparent;
 }}
 QScrollBar::handle:vertical {{
@@ -99,24 +99,24 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: transparent;
 }}
 QLabel#TileTitle {{
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     color: {Colors.TEXT_PRIMARY};
 }}
 QLabel#TileSubtitle {{
-    font-size: 11.5px;
+    font-size: 10.5px;
     color: {Colors.TEXT_SECONDARY};
 }}
 QMenu {{
     background: rgba(18, 21, 28, 0.96);
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 10px;
-    padding: 5px;
+    padding: 4px;
 }}
 QMenu::item {{
-    padding: 6px 14px;
+    padding: 5px 12px;
     border-radius: 6px;
-    font-size: 12px;
+    font-size: 11px;
     color: {Colors.TEXT_PRIMARY};
 }}
 QMenu::item:selected {{
@@ -136,13 +136,30 @@ QLineEdit {{
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 7px;
-    padding: 6px 10px;
+    padding: 5px 8px;
     color: {Colors.TEXT_PRIMARY};
-    font-size: 12.5px;
+    font-size: 11.5px;
     selection-background-color: rgba(96, 165, 250, 0.35);
 }}
 QLineEdit:focus {{
     border: 1px solid {Colors.ACCENT};
     background: rgba(255, 255, 255, 0.07);
+}}
+QComboBox {{
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 10.5px;
+    min-height: 20px;
+}}
+QComboBox::drop-down {{
+    border: none;
+    width: 18px;
+}}
+QComboBox QAbstractItemView {{
+    background: #14171f;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    selection-background-color: rgba(255, 255, 255, 0.12);
 }}
 """

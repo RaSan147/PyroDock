@@ -5,10 +5,11 @@ import threading
 from collections.abc import Callable
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QWidget
 
 from ...core.plugin import Plugin, PluginContext
-from ...ui.widgets import Tile
+from ...ui.widgets import CopyableLabel, NoWheelComboBox, Tile
 from .controller import VpnController
 
 log = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ class VpnPlugin(Plugin):
         self._public_ip = ""
         self._ip_error = ""
         self._ip_refreshing = False
-        self._ip_label: QLabel | None = None
+        self._ip_label: CopyableLabel | None = None
         self._status_ready.connect(self._apply_status)
         self._action_finished.connect(self._show_action_result)
         self._ip_ready.connect(self._apply_public_ip)
@@ -55,18 +56,17 @@ class VpnPlugin(Plugin):
         tile = Tile(self.icon)
         tile.title("VPN").subtitle("Checking...")
         tile.action("close", "Disconnect all", self._disconnect_all)
+        self._copy_ip_action = tile.action("copy", "Copy public IP", self._copy_public_ip)
+        self._copy_ip_action.setEnabled(False)
         detail = QWidget()
         detail_layout = QHBoxLayout(detail)
         detail_layout.setContentsMargins(0, 2, 0, 0)
         detail_layout.setSpacing(6)
 
-        self._ip_label = QLabel()
+        self._ip_label = CopyableLabel()
         self._ip_label.setObjectName("TileSubtitle")
-        self._ip_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
 
-        self._profile_combo = QComboBox()
+        self._profile_combo = NoWheelComboBox()
         self._profile_combo.setStyleSheet(
             "QComboBox { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.10);"
             " border-radius: 6px; padding: 3px 8px; font-size: 11px; min-width: 110px; }"
@@ -114,6 +114,9 @@ class VpnPlugin(Plugin):
         if self._ip_error:
             return "IP: unavailable"
         return "IP: checking..."
+
+    def header_subtext_value(self) -> str:
+        return self._public_ip
 
     def primary_action(self) -> None:
         if self._status.get("warp") == "Connected":
@@ -266,13 +269,25 @@ class VpnPlugin(Plugin):
             return
         if self._public_ip:
             self._ip_label.setText(f"Public IP: {self._public_ip}")
-            self._ip_label.setToolTip("Public egress IP via api64.ipify.org")
+            self._ip_label.setToolTip(
+                "Click to copy public IP · Public egress IP via api64.ipify.org"
+            )
+            self._ip_label.set_copy_value(self._public_ip)
+            self._copy_ip_action.setEnabled(True)
         elif self._ip_error:
             self._ip_label.setText("Public IP lookup failed")
             self._ip_label.setToolTip(self._ip_error)
+            self._ip_label.set_copy_value("")
+            self._copy_ip_action.setEnabled(False)
         else:
             self._ip_label.setText("Public IP: checking...")
             self._ip_label.setToolTip("Public egress IP via api64.ipify.org")
+            self._ip_label.set_copy_value("")
+            self._copy_ip_action.setEnabled(False)
+
+    def _copy_public_ip(self) -> None:
+        if self._public_ip:
+            QGuiApplication.clipboard().setText(self._public_ip)
 
     def _show_action_result(self, success: bool, message: str) -> None:
         self._notice = message if success else f"Action failed: {message}"

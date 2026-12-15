@@ -3,19 +3,40 @@ from __future__ import annotations
 from typing import Callable
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
+    QSlider,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from .icons import get_icon
 from .theme import Colors
+
+
+class NoWheelComboBox(QComboBox):
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()
+
+
+class NoWheelSlider(QSlider):
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()
 
 
 class DragLabel(QLabel):
@@ -59,7 +80,7 @@ class ResizeHandle(QWidget):
         self._start_size: QSize | None = None
         self._start_geom = None
         self._upward = False
-        self.setFixedSize(32, 32)
+        self.setFixedSize(28, 28)
         self.setCursor(Qt.CursorShape.SizeFDiagCursor)
         self.setToolTip("Drag to resize")
         self.setAccessibleName("Resize dock")
@@ -155,11 +176,11 @@ class ActionButton(QPushButton):
     def __init__(self, icon_name: str, tooltip: str, parent: QWidget | None = None):
         super().__init__(parent)
         self._icon_name = icon_name
-        self.setIcon(get_icon(icon_name, Colors.TEXT_SECONDARY, 15))
-        self.setIconSize(QSize(15, 15))
+        self.setIcon(get_icon(icon_name, Colors.TEXT_SECONDARY, 14))
+        self.setIconSize(QSize(14, 14))
         self.setToolTip(tooltip)
         self.setObjectName("ActionButton")
-        self.setFixedSize(28, 28)
+        self.setFixedSize(24, 24)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_icon(self, icon_name: str, color: str = Colors.TEXT_SECONDARY) -> None:
@@ -167,8 +188,27 @@ class ActionButton(QPushButton):
         self.setIcon(get_icon(icon_name, color, 15))
 
 
+class CopyableLabel(QLabel):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._copy_value = ""
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to copy")
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def set_copy_value(self, value: str) -> None:
+        self._copy_value = value
+        self.setEnabled(bool(value))
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self._copy_value:
+            QGuiApplication.clipboard().setText(self._copy_value)
+            QToolTip.showText(event.globalPosition().toPoint(), "Copied", self)
+
+
 class Tile(QFrame):
-    HEIGHT = 60
+    HEIGHT = 54
     context_menu_requested = Signal(QPoint)
 
     def __init__(self, icon_name: str, parent: QWidget | None = None):
@@ -178,14 +218,14 @@ class Tile(QFrame):
 
         self._icon_name = icon_name
         self._icon = QLabel()
-        self._icon.setFixedSize(30, 30)
+        self._icon.setFixedSize(26, 26)
         self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._icon.setStyleSheet(
             "background: rgba(255, 255, 255, 0.05);"
             "border: 1px solid rgba(255, 255, 255, 0.07);"
             "border-radius: 8px;"
         )
-        self._icon.setPixmap(get_icon(icon_name, Colors.TEXT_PRIMARY, 16).pixmap(16, 16))
+        self._icon.setPixmap(get_icon(icon_name, Colors.TEXT_PRIMARY, 15).pixmap(15, 15))
 
         self._title = QLabel("")
         self._title.setObjectName("TileTitle")
@@ -211,12 +251,12 @@ class Tile(QFrame):
         self._actions.setSpacing(2)
 
         self._outer = QVBoxLayout(self)
-        self._outer.setContentsMargins(10, 6, 8, 6)
-        self._outer.setSpacing(4)
+        self._outer.setContentsMargins(8, 5, 6, 5)
+        self._outer.setSpacing(3)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
+        row.setSpacing(8)
         row.addWidget(self._icon)
         row.addLayout(self._text_col, 1)
         row.addLayout(self._actions)
@@ -278,7 +318,7 @@ class Tile(QFrame):
             return self
         self._status = status
         c = Colors.TEXT_SECONDARY if status == "muted" else Colors.STATUS.get(status, Colors.TEXT_PRIMARY)
-        self._icon.setPixmap(get_icon(self._icon_name, c, 16).pixmap(16, 16))
+        self._icon.setPixmap(get_icon(self._icon_name, c, 15).pixmap(15, 15))
         return self
 
 
@@ -287,7 +327,7 @@ class Pill(QPushButton):
         super().__init__(parent)
         self.setObjectName("Pill")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFlat(True)
+        self.setFixedHeight(24)
         self._label = label
         self._status = status
         self._stable_width = 0
@@ -313,7 +353,7 @@ class Pill(QPushButton):
 class DragGrip(DragLabel):
     def __init__(self, parent: QWidget | None = None):
         super().__init__("", parent)
-        self.setFixedSize(18, 24)
+        self.setFixedSize(16, 22)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -330,7 +370,7 @@ class DragGrip(DragLabel):
 class Header(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setFixedHeight(56)
+        self.setFixedHeight(50)
 
         self._logo = DragGrip()
 
@@ -341,16 +381,15 @@ class Header(QWidget):
         self._details = QWidget(self)
         details_layout = QHBoxLayout(self._details)
         details_layout.setContentsMargins(0, 0, 0, 0)
-        details_layout.setSpacing(10)
+        details_layout.setSpacing(8)
 
-        self._ip_label = QLabel("")
+        self._ip_label = CopyableLabel()
         self._ip_label.setObjectName("TileSubtitle")
         self._ip_label.setStyleSheet(
-            f"font-size: 11px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
         )
-        self._ip_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         details_layout.addWidget(self._ip_label)
-        
+
         self._temperature_group, self._temperature_value = self._make_header_rate(
             details_layout, "thermometer", Colors.WARNING, "GPU temperature"
         )
@@ -361,8 +400,18 @@ class Header(QWidget):
             details_layout, "upload", Colors.ACCENT, "Upload"
         )
 
+        
+        self._currency_label = CopyableLabel()
+        self._currency_label.setObjectName("TileSubtitle")
+        self._currency_label.setStyleSheet(
+            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+        )
+        details_layout.addWidget(self._currency_label)
+        
+
         self._network_rates_visible = False
         self._temperature_visible = False
+        self._currency_visible = False
 
         center = QVBoxLayout()
         center.setContentsMargins(0, 0, 0, 0)
@@ -372,16 +421,16 @@ class Header(QWidget):
 
         self._chevron = QPushButton()
         self._chevron.setObjectName("ActionButton")
-        self._chevron.setIcon(get_icon("chevron-down", Colors.TEXT_SECONDARY, 15))
-        self._chevron.setIconSize(QSize(15, 15))
-        self._chevron.setFixedSize(28, 28)
+        self._chevron.setIcon(get_icon("chevron-down", Colors.TEXT_SECONDARY, 14))
+        self._chevron.setIconSize(QSize(14, 14))
+        self._chevron.setFixedSize(24, 24)
         self._chevron.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chevron.setToolTip("Expand dock")
         self._chevron.setAccessibleName("Expand dock")
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(10, 5, 6, 4)
-        outer.setSpacing(8)
+        outer.setContentsMargins(8, 4, 5, 3)
+        outer.setSpacing(6)
         outer.addWidget(self._logo)
         outer.addLayout(center, 0)
         outer.addStretch(1)
@@ -391,9 +440,17 @@ class Header(QWidget):
     def chevron(self) -> QPushButton:
         return self._chevron
 
-    def set_ip(self, text: str) -> None:
+    def set_ip(self, text: str, copy_value: str = "") -> None:
         self._ip_label.setText(text)
+        self._ip_label.set_copy_value(copy_value)
         self._ip_label.setVisible(bool(text))
+        self._update_details_visibility()
+
+    def set_currency(self, text: str, copy_value: str = "") -> None:
+        self._currency_visible = bool(text)
+        self._currency_label.setText(text)
+        self._currency_label.set_copy_value(copy_value)
+        self._currency_label.setVisible(self._currency_visible)
         self._update_details_visibility()
 
     def set_network_rates(self, rates: tuple[str, str] | None) -> None:
@@ -416,6 +473,7 @@ class Header(QWidget):
         self._details.setVisible(
             self._network_rates_visible
             or self._temperature_visible
+            or self._currency_visible
             or bool(self._ip_label.text())
         )
 
@@ -427,13 +485,13 @@ class Header(QWidget):
         group_layout.setContentsMargins(0, 0, 0, 0)
         group_layout.setSpacing(4)
         icon_label = QLabel(group)
-        icon_label.setPixmap(get_icon(icon, color, 12).pixmap(12, 12))
-        icon_label.setFixedSize(12, 12)
+        icon_label.setPixmap(get_icon(icon, color, 11).pixmap(11, 11))
+        icon_label.setFixedSize(11, 11)
         icon_label.setAccessibleName(label)
         rate_label = QLabel("--", group)
         rate_label.setObjectName("TileSubtitle")
         rate_label.setStyleSheet(
-            f"font-size: 11px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
         )
         rate_label.setToolTip(label)
         group_layout.addWidget(icon_label)
