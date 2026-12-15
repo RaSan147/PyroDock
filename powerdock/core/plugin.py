@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from abc import ABCMeta, abstractmethod
+from dataclasses import dataclass
+from typing import ClassVar
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QMenu
+
+from ..config import ScopedConfig
+from ..ui.widgets import Tile
+
+
+class PluginMeta(ABCMeta, type(QObject)):
+    pass
+
+
+@dataclass
+class PluginContext:
+    """Services the shell hands to each plugin."""
+
+    config: ScopedConfig
+    window: QObject
+
+
+class Plugin(QObject, metaclass=PluginMeta):
+    id: ClassVar[str]
+    name: ClassVar[str]
+    icon: ClassVar[str] = ""
+    priority: ClassVar[int] = 100
+
+    header_changed = Signal()
+
+    def __init__(self, ctx: PluginContext):
+        super().__init__(ctx.window)
+        self.ctx = ctx
+        self._tile: Tile | None = None
+
+    @abstractmethod
+    def create_tile(self) -> Tile:
+        """Build the plugin's tile. Called once by the shell."""
+
+    def header_text(self) -> tuple[str, str]:
+        """Return (short label, status color key). Empty label hides the pill."""
+        return ("", "muted")
+
+    def header_subtext(self) -> str:
+        """Return optional secondary header text."""
+        return ""
+
+    def header_network_rates(self) -> tuple[str, str] | None:
+        """Return optional formatted download and upload rates."""
+        return None
+
+    def header_temperature(self) -> str | None:
+        """Return an optional temperature for the secondary header line."""
+        return None
+
+    def primary_action(self) -> None:
+        """Called when the header pill is left-clicked."""
+
+    def menu(self) -> QMenu | None:
+        """Return a QMenu for right-click. Optional."""
+        return None
+
+    def dispose(self) -> None:
+        """Tear down timers / sockets. Called on shutdown."""

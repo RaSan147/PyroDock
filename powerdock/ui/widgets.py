@@ -1,0 +1,448 @@
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .icons import get_icon
+from .theme import Colors
+
+
+class DragLabel(QLabel):
+    def __init__(self, text: str, parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self._drag_offset = None
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.setToolTip("Drag to move")
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            window = self.window()
+            handle = window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+            self._drag_offset = (
+                event.globalPosition().toPoint() - window.frameGeometry().topLeft()
+            )
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._drag_offset is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+
+class ResizeHandle(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._drag_origin: QPoint | None = None
+        self._start_size: QSize | None = None
+        self._start_geom = None
+        self._upward = False
+        self.setFixedSize(32, 32)
+        self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        self.setToolTip("Drag to resize")
+        self.setAccessibleName("Resize dock")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_upward(self, upward: bool) -> None:
+        self._upward = upward
+        self.setCursor(
+            Qt.CursorShape.SizeBDiagCursor if upward else Qt.CursorShape.SizeFDiagCursor
+        )
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(255, 255, 255, 110))
+        pen.setWidthF(1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        w, h = self.width(), self.height()
+        if self._upward:
+            painter.drawLine(w - 13, 5, w - 5, 13)
+            painter.drawLine(w - 9, 5, w - 5, 9)
+        else:
+            painter.drawLine(w - 13, h - 5, w - 5, h - 13)
+            painter.drawLine(w - 9, h - 5, w - 5, h - 9)
+        if self.hasFocus():
+            bounds = self.rect().adjusted(2, 2, -2, -2)
+            painter.setPen(QColor(Colors.ACCENT))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(bounds, 5, 5)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            window = self.window()
+            handle = window.windowHandle()
+            edges = Qt.Edge.RightEdge | (Qt.Edge.TopEdge if self._upward else Qt.Edge.BottomEdge)
+            if handle is not None and handle.startSystemResize(edges):
+                event.accept()
+                return
+            self._drag_origin = event.globalPosition().toPoint()
+            self._start_size = window.size()
+            self._start_geom = window.geometry()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._drag_origin is not None
+            and self._start_size is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            delta = event.globalPosition().toPoint() - self._drag_origin
+            window = self.window()
+            if self._upward and self._start_geom is not None:
+                new_w = max(window.minimumWidth(), min(window.maximumWidth(), self._start_geom.width() + delta.x()))
+                new_h = max(window.minimumHeight(), self._start_geom.height() - delta.y())
+                new_y = self._start_geom.bottom() + 1 - new_h
+                window.setGeometry(self._start_geom.x(), new_y, new_w, new_h)
+            else:
+                window.resize(
+                    self._start_size.width() + delta.x(),
+                    self._start_size.height() + delta.y(),
+                )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._drag_origin = None
+        self._start_size = None
+        self._start_geom = None
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        step = 40 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 10
+        width, height = self.window().width(), self.window().height()
+        if event.key() == Qt.Key.Key_Left:
+            width -= step
+        elif event.key() == Qt.Key.Key_Right:
+            width += step
+        elif event.key() == Qt.Key.Key_Up:
+            height -= step
+        elif event.key() == Qt.Key.Key_Down:
+            height += step
+        else:
+            super().keyPressEvent(event)
+            return
+        self.window().resize(width, height)
+        event.accept()
+
+
+class ActionButton(QPushButton):
+    def __init__(self, icon_name: str, tooltip: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._icon_name = icon_name
+        self.setIcon(get_icon(icon_name, Colors.TEXT_SECONDARY, 15))
+        self.setIconSize(QSize(15, 15))
+        self.setToolTip(tooltip)
+        self.setObjectName("ActionButton")
+        self.setFixedSize(28, 28)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_icon(self, icon_name: str, color: str = Colors.TEXT_SECONDARY) -> None:
+        self._icon_name = icon_name
+        self.setIcon(get_icon(icon_name, color, 15))
+
+
+class Tile(QFrame):
+    HEIGHT = 60
+    context_menu_requested = Signal(QPoint)
+
+    def __init__(self, icon_name: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("Tile")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self._icon_name = icon_name
+        self._icon = QLabel()
+        self._icon.setFixedSize(30, 30)
+        self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._icon.setStyleSheet(
+            "background: rgba(255, 255, 255, 0.05);"
+            "border: 1px solid rgba(255, 255, 255, 0.07);"
+            "border-radius: 8px;"
+        )
+        self._icon.setPixmap(get_icon(icon_name, Colors.TEXT_PRIMARY, 16).pixmap(16, 16))
+
+        self._title = QLabel("")
+        self._title.setObjectName("TileTitle")
+        self._title.setMinimumWidth(0)
+        self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._subtitle = QLabel("")
+        self._subtitle.setObjectName("TileSubtitle")
+        self._subtitle.setMinimumWidth(0)
+        self._subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        for child in (self._icon, self._title, self._subtitle):
+            self._watch_context_menu(child)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self.context_menu_requested)
+
+        self._text_col = QVBoxLayout()
+        self._text_col.setContentsMargins(0, 0, 0, 0)
+        self._text_col.setSpacing(0)
+        self._text_col.addWidget(self._title)
+        self._text_col.addWidget(self._subtitle)
+
+        self._actions = QHBoxLayout()
+        self._actions.setContentsMargins(0, 0, 0, 0)
+        self._actions.setSpacing(2)
+
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(10, 6, 8, 6)
+        self._outer.setSpacing(4)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        row.addWidget(self._icon)
+        row.addLayout(self._text_col, 1)
+        row.addLayout(self._actions)
+        self._outer.addLayout(row)
+        self.setFixedHeight(self.HEIGHT)
+
+        self._status = "muted"
+        self.setProperty("status", self._status)
+
+    def title(self, text: str) -> "Tile":
+        self._title.setText(text)
+        return self
+
+    def subtitle(self, text: str) -> "Tile":
+        self._subtitle.setText(text)
+        return self
+
+    def set_subtitle_widget(self, widget: QWidget) -> None:
+        self._text_col.removeWidget(self._subtitle)
+        self._subtitle.hide()
+        self._text_col.insertWidget(1, widget)
+        self._watch_context_menu(widget)
+
+    def icon(self, icon_name: str, color: str | None = None) -> "Tile":
+        self._icon_name = icon_name
+        c = color or Colors.STATUS.get(self._status, Colors.TEXT_PRIMARY)
+        if self._status == "muted" and color is None:
+            c = Colors.TEXT_SECONDARY
+        self._icon.setPixmap(get_icon(icon_name, c, 16).pixmap(16, 16))
+        return self
+
+    def action(self, icon_name: str, tooltip: str, callback: Callable[[], None]) -> ActionButton:
+        btn = ActionButton(icon_name, tooltip)
+        btn.clicked.connect(callback)
+        self._watch_context_menu(btn)
+        self._actions.addWidget(btn)
+        return btn
+
+    def add_detail_widget(self, widget: QWidget) -> None:
+        self._watch_context_menu(widget)
+        self._outer.addWidget(widget)
+        hint_h = widget.sizeHint().height()
+        if hint_h < 0:
+            hint_h = widget.minimumHeight() if widget.minimumHeight() > 0 else widget.height()
+        self.setFixedHeight(
+            self.HEIGHT + hint_h + self._outer.spacing()
+        )
+
+    def _watch_context_menu(self, widget: QWidget) -> None:
+        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        widget.customContextMenuRequested.connect(
+            lambda pos, child=widget: self.context_menu_requested.emit(
+                child.mapTo(self, pos)
+            )
+        )
+
+    def set_status(self, status: str) -> "Tile":
+        if status == self._status:
+            return self
+        self._status = status
+        c = Colors.TEXT_SECONDARY if status == "muted" else Colors.STATUS.get(status, Colors.TEXT_PRIMARY)
+        self._icon.setPixmap(get_icon(self._icon_name, c, 16).pixmap(16, 16))
+        return self
+
+
+class Pill(QPushButton):
+    def __init__(self, label: str, status: str = "muted", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("Pill")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFlat(True)
+        self._label = label
+        self._status = status
+        self._stable_width = 0
+        self._apply()
+
+    def update_state(self, label: str, status: str) -> None:
+        if label == self._label and status == self._status:
+            return
+        self._label = label
+        self._status = status
+        self._apply()
+
+    def _apply(self) -> None:
+        dot_color = Colors.STATUS.get(self._status, Colors.TEXT_MUTED)
+        self.setIcon(get_icon("dot", dot_color, 10))
+        self.setIconSize(QSize(10, 10))
+        self.setText(self._label)
+        self.setToolTip(f"{self._label} — {self._status}")
+        self._stable_width = max(self._stable_width, self.sizeHint().width())
+        self.setMinimumWidth(self._stable_width)
+
+
+class DragGrip(DragLabel):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__("", parent)
+        self.setFixedSize(18, 24)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 75))
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        for dx in (-2.5, 2.5):
+            for dy in (-4.5, 0.0, 4.5):
+                p.drawEllipse(QRectF(cx + dx - 1.1, cy + dy - 1.1, 2.2, 2.2))
+
+
+class Header(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedHeight(56)
+
+        self._logo = DragGrip()
+
+        self._pills = QHBoxLayout()
+        self._pills.setContentsMargins(0, 0, 0, 0)
+        self._pills.setSpacing(6)
+
+        self._details = QWidget(self)
+        details_layout = QHBoxLayout(self._details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setSpacing(10)
+
+        self._ip_label = QLabel("")
+        self._ip_label.setObjectName("TileSubtitle")
+        self._ip_label.setStyleSheet(
+            f"font-size: 11px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+        )
+        self._ip_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        details_layout.addWidget(self._ip_label)
+        
+        self._temperature_group, self._temperature_value = self._make_header_rate(
+            details_layout, "thermometer", Colors.WARNING, "GPU temperature"
+        )
+        self._down_group, self._down_rate = self._make_header_rate(
+            details_layout, "download", Colors.SUCCESS, "Download"
+        )
+        self._up_group, self._up_rate = self._make_header_rate(
+            details_layout, "upload", Colors.ACCENT, "Upload"
+        )
+
+        self._network_rates_visible = False
+        self._temperature_visible = False
+
+        center = QVBoxLayout()
+        center.setContentsMargins(0, 0, 0, 0)
+        center.setSpacing(2)
+        center.addLayout(self._pills)
+        center.addWidget(self._details)
+
+        self._chevron = QPushButton()
+        self._chevron.setObjectName("ActionButton")
+        self._chevron.setIcon(get_icon("chevron-down", Colors.TEXT_SECONDARY, 15))
+        self._chevron.setIconSize(QSize(15, 15))
+        self._chevron.setFixedSize(28, 28)
+        self._chevron.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._chevron.setToolTip("Expand dock")
+        self._chevron.setAccessibleName("Expand dock")
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(10, 5, 6, 4)
+        outer.setSpacing(8)
+        outer.addWidget(self._logo)
+        outer.addLayout(center, 0)
+        outer.addStretch(1)
+        outer.addWidget(self._chevron)
+
+    @property
+    def chevron(self) -> QPushButton:
+        return self._chevron
+
+    def set_ip(self, text: str) -> None:
+        self._ip_label.setText(text)
+        self._ip_label.setVisible(bool(text))
+        self._update_details_visibility()
+
+    def set_network_rates(self, rates: tuple[str, str] | None) -> None:
+        self._network_rates_visible = rates is not None
+        if rates is not None:
+            self._down_rate.setText(rates[0])
+            self._up_rate.setText(rates[1])
+        self._down_group.setVisible(self._network_rates_visible)
+        self._up_group.setVisible(self._network_rates_visible)
+        self._update_details_visibility()
+
+    def set_temperature(self, temperature: str | None) -> None:
+        self._temperature_visible = temperature is not None
+        if temperature is not None:
+            self._temperature_value.setText(temperature)
+        self._temperature_group.setVisible(self._temperature_visible)
+        self._update_details_visibility()
+
+    def _update_details_visibility(self) -> None:
+        self._details.setVisible(
+            self._network_rates_visible
+            or self._temperature_visible
+            or bool(self._ip_label.text())
+        )
+
+    def _make_header_rate(
+        self, layout: QHBoxLayout, icon: str, color: str, label: str
+    ) -> tuple[QWidget, QLabel]:
+        group = QWidget(self._details)
+        group_layout = QHBoxLayout(group)
+        group_layout.setContentsMargins(0, 0, 0, 0)
+        group_layout.setSpacing(4)
+        icon_label = QLabel(group)
+        icon_label.setPixmap(get_icon(icon, color, 12).pixmap(12, 12))
+        icon_label.setFixedSize(12, 12)
+        icon_label.setAccessibleName(label)
+        rate_label = QLabel("--", group)
+        rate_label.setObjectName("TileSubtitle")
+        rate_label.setStyleSheet(
+            f"font-size: 11px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+        )
+        rate_label.setToolTip(label)
+        group_layout.addWidget(icon_label)
+        group_layout.addWidget(rate_label)
+        layout.addWidget(group)
+        group.setVisible(False)
+        return group, rate_label
+
+    def add_pill(self) -> Pill:
+        pill = Pill("", "muted")
+        self._pills.addWidget(pill)
+        return pill

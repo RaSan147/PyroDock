@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPropertyAnimation,
+    QRect,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QContextMenuEvent, QGuiApplication
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QMenu,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import Config
+from ..core.plugin import Plugin, PluginContext
+from .chrome import apply_backdrop
+from .icons import get_icon
+from .theme import Colors, STYLESHEET
+from .widgets import Header, Pill, ResizeHandle, Tile
+
+log = logging.getLogger(__name__)
+
+COLLAPSED_HEIGHT = 56
+TILE_GAP = 6
+MIN_EXPANDED_HEIGHT = 140
+DEFAULT_EXPANDED_HEIGHT = 260
+MIN_WIDTH = 320
+DEFAULT_WIDTH = 440
+MAX_WIDTH = 680
+
+
+class DockWindow(QWidget):
+    def __init__(self, config: Config):
+        super().__init__(None)
+        self._config = config
+        self._plugins: list[Plugin] = []
+        self._pills: dict[str, Pill] = {}
+        self._tiles: list[Tile] = []
+        self._plugin_tiles: dict[str, Tile] = {}
+        self._active_plugin_id: str | None = None
+        self._expanded = False
+        self._expanded_upward = False
+        self._expanded_height = 0
+
+        self.setWindowTitle("VPNDock")
+        QApplication.setQuitOnLastWindowClosed(False)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumSize(MIN_WIDTH, COLLAPSED_HEIGHT)
+        self.setMaximumWidth(MAX_WIDTH)
+        self.setStyleSheet(STYLESHEET)
+        self.setObjectName("Root")
+
+        self._build_shell()
+        self._restore_geometry()
+        QTimer.singleShot(0, self._apply_backdrop)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        m = QMenu(self)
+        m.addAction("Collapse" if self._expanded else "Expand", self._toggle_expanded)
+        m.addSeparator()
+        m.addAction("Quit", self.close)
+        m.exec(event.globalPos())
+
+    def _build_shell(self) -> None:
+        self._header = Header()
+        self._header.chevron.clicked.connect(self._toggle_expanded)
+
+        self._tiles_host = QWidget()
+        self._tiles_layout = QVBoxLayout(self._tiles_host)
+        self._tiles_layout.setContentsMargins(8, 0, 8, 8)
+        self._tiles_layout.setSpacing(TILE_GAP)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidget(self._tiles_host)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setObjectName("TileScroll")
+        self._scroll.setStyleSheet("QScrollArea, QWidget { background: transparent; }")
+        self._scroll.verticalScrollBar().setSingleStep(30)
+        self._scroll.setVisible(False)
+
+        self._footer = QWidget()
+        footer = QHBoxLayout(self._footer)
+        footer.setContentsMargins(0, 0, 6, 2)
+        footer.addStretch(1)
+        self._size_grip = ResizeHandle(self._footer)
+        footer.addWidget(self._size_grip)
+        self._footer.setFixedHeight(36)
+        self._footer.setVisible(False)
+
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
+        self._root_layout.setSpacing(0)
+        self._root_layout.addWidget(self._header)
+        self._root_layout.addWidget(self._scroll)
+        self._root_layout.addWidget(self._footer)
+
+        self._anim = QPropertyAnimation(self, b"geometry")
+        self._anim.setDuration(180)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.finished.connect(self._finish_resize_animation)
+
+    def register_plugin(self, plugin_cls: type[Plugin]) -> None:
+        try:
+            ctx = PluginContext(
+                config=self._config.scoped(plugin_cls.id),
+                window=self,
+            )
+            plugin = plugin_cls(ctx)
+        except Exception:
+            log.exception("plugin %s failed to construct", plugin_cls.id)
+            return
+
+        try:
+            tile = plugin.create_tile()
+        except Exception:
+            log.exception("plugin %s create_tile failed", plugin_cls.id)
+            try:
+                plugin.dispose()
+            except Exception:
+                pass
+            return
+
+        self._plugins.append(plugin)
+        self._tiles.append(tile)
+        self._plugin_tiles[plugin.id] = tile
+        self._tiles_layout.addWidget(tile)
+
+        pill = self._header.add_pill()
+        self._pills[plugin.id] = pill
+        pill.clicked.connect(lambda _checked=False, p=plugin: self._on_pill_click(p))
+        pill.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        pill.customContextMenuRequested.connect(
+            lambda _pos, p=plugin: self._on_pill_menu(p)
+        )
+        tile.context_menu_requested.connect(
+            lambda _pos, p=plugin: self._on_pill_menu(p)
+        )
+        plugin.header_changed.connect(self._refresh_pills)
+
+    def finish_setup(self) -> None:
+        self._refresh_pills()
+        if not self._plugins:
+            log.warning("no plugins loaded")
+        elif self._config.get("window", "expanded", default=False):
+            self._expand(animated=False)
+
+    def _refresh_pills(self) -> None:
+        subtext = ""
+        network_rates: tuple[str, str] | None = None
+        temperature = None
+        for plugin in self._plugins:
+            pill = self._pills.get(plugin.id)
+            if pill is None:
+                continue
+            label, status = plugin.header_text()
+            pill.update_state(label, status)
+            pill.setVisible(bool(label))
+            if not subtext:
+                subtext = plugin.header_subtext()
+            rates = plugin.header_network_rates()
+            if rates is not None:
+                network_rates = rates
+            current_temperature = plugin.header_temperature()
+            if current_temperature is not None:
+                temperature = current_temperature
+        self._header.set_ip(subtext)
+        self._header.set_temperature(temperature)
+        self._header.set_network_rates(network_rates)
+
+    def _show_only_plugin(self, plugin_id: str | None) -> None:
+        self._active_plugin_id = plugin_id
+        for pid, tile in self._plugin_tiles.items():
+            tile.setVisible(plugin_id is None or pid == plugin_id)
+
+    def _on_pill_click(self, plugin: Plugin) -> None:
+        if self._expanded and self._active_plugin_id == plugin.id:
+            self._collapse(animated=True)
+            return
+        self._show_only_plugin(plugin.id)
+        self._expand(animated=True, force_resize=True)
+
+    def _on_pill_menu(self, plugin: Plugin) -> None:
+        menu = plugin.menu()
+        if menu is not None:
+            menu.exec(self.cursor().pos())
+
+    def _toggle_expanded(self) -> None:
+        if self._expanded:
+            self._collapse(animated=True)
+        else:
+            self._show_only_plugin(None)
+            self._expand(animated=True)
+
+    def _expand(self, animated: bool = True, force_resize: bool = False) -> None:
+        if self._expanded and not force_resize:
+            return
+        self._expanded = True
+        self._header.chevron.setIcon(get_icon("chevron-up", Colors.TEXT_SECONDARY, 15))
+        self._header.chevron.setToolTip("Collapse dock")
+        self._header.chevron.setAccessibleName("Collapse dock")
+        self._scroll.setVisible(True)
+        self._footer.setVisible(True)
+
+        visible_tiles = [t for t in self._tiles if not t.isHidden()]
+        content_h = (
+            COLLAPSED_HEIGHT
+            + sum(t.height() for t in visible_tiles)
+            + max(0, len(visible_tiles) - 1) * TILE_GAP
+            + 8
+            + self._footer.height()
+        )
+        area = self._screen_work_area()
+        if self._active_plugin_id is not None:
+            desired = max(120, content_h)
+        else:
+            desired = max(MIN_EXPANDED_HEIGHT, self._expanded_height or content_h)
+        space_below = area.bottom() - self.y() + 1
+        space_above = (self.y() + self.height()) - area.top()
+
+        if space_below < desired and space_above > space_below:
+            self._expanded_upward = True
+            self._set_layout_order(upward=True)
+            target = min(desired, max(COLLAPSED_HEIGHT, space_above))
+            target_y = (self.y() + self.height()) - target
+        else:
+            self._expanded_upward = False
+            self._set_layout_order(upward=False)
+            target = min(desired, max(COLLAPSED_HEIGHT, space_below))
+            target_y = self.y()
+
+        self._expanded_height = target
+        self._animate_height(target, animated, target_y=target_y)
+
+    def _collapse(self, animated: bool = True) -> None:
+        if not self._expanded:
+            return
+        self._expanded = False
+        self.setMinimumHeight(COLLAPSED_HEIGHT)
+        self._header.chevron.setIcon(get_icon("chevron-down", Colors.TEXT_SECONDARY, 15))
+        self._header.chevron.setToolTip("Expand dock")
+        self._header.chevron.setAccessibleName("Expand dock")
+        self._size_grip.setVisible(False)
+        target_y = (self.y() + self.height() - COLLAPSED_HEIGHT) if self._expanded_upward else self.y()
+        self._animate_height(COLLAPSED_HEIGHT, animated, target_y=target_y)
+
+    def _set_layout_order(self, upward: bool) -> None:
+        for w in (self._header, self._scroll, self._footer):
+            self._root_layout.removeWidget(w)
+        order = (self._footer, self._scroll, self._header) if upward else (self._header, self._scroll, self._footer)
+        for w in order:
+            self._root_layout.addWidget(w)
+        self._tiles_layout.setContentsMargins(8, 8, 8, 0) if upward else self._tiles_layout.setContentsMargins(8, 0, 8, 8)
+        self._size_grip.set_upward(upward)
+
+    def _animate_height(self, target_height: int, animated: bool, target_y: int | None = None) -> None:
+        self._anim.stop()
+        y = self.y() if target_y is None else target_y
+        target = QRect(self.x(), y, self.width(), target_height)
+        if not animated:
+            self.setGeometry(target)
+            self._finish_resize_animation()
+            return
+        self._anim.setStartValue(self.geometry())
+        self._anim.setEndValue(target)
+        self._anim.start()
+
+    def _finish_resize_animation(self) -> None:
+        if self._expanded:
+            self.setMinimumHeight(min(MIN_EXPANDED_HEIGHT, self.height()))
+            self._size_grip.setVisible(True)
+        else:
+            self._scroll.hide()
+            self._footer.hide()
+
+    def _restore_geometry(self) -> None:
+        geom = self._config.get("window", "geometry", default=None)
+        if isinstance(geom, list) and len(geom) == 4:
+            try:
+                x, y, w, h = (int(value) for value in geom)
+            except (TypeError, ValueError, OverflowError):
+                self._place_default()
+                return
+            self.move(x, y)
+            self.resize(max(MIN_WIDTH, min(MAX_WIDTH, w)), COLLAPSED_HEIGHT)
+            if h >= MIN_EXPANDED_HEIGHT:
+                self._expanded_height = h
+            return
+        self._place_default()
+
+    def _place_default(self) -> None:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        self.move(area.left() + 40, area.top() + 40)
+        self.resize(DEFAULT_WIDTH, COLLAPSED_HEIGHT)
+
+    def _screen_work_area(self):
+        screen = QGuiApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        return screen.availableGeometry()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._save_geometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._expanded:
+            self._expanded_height = self.height()
+            self._save_geometry()
+
+    def _save_geometry(self) -> None:
+        height = self._expanded_height or DEFAULT_EXPANDED_HEIGHT
+        self._config.set(
+            [self.x(), self.y(), self.width(), height],
+            "window",
+            "geometry",
+        )
+
+    def closeEvent(self, event) -> None:
+        self._save_geometry()
+        self._config.set("window", "expanded", self._expanded)
+        self._config.save()
+        for plugin in self._plugins:
+            try:
+                plugin.dispose()
+            except Exception:
+                log.exception("dispose failed for %s", plugin.id)
+        super().closeEvent(event)
+        QApplication.quit()
+
+    def _apply_backdrop(self) -> None:
+        style = apply_backdrop(self, style="auto")
+        log.debug("backdrop=%s", style)
