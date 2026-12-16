@@ -65,6 +65,13 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
             path.lineTo(12.0 * m, 10.0 * m)
             p.drawPath(path)
 
+        elif name == "chevron-right":
+            path = QPainterPath()
+            path.moveTo(6.0 * m, 4.0 * m)
+            path.lineTo(10.0 * m, 8.0 * m)
+            path.lineTo(6.0 * m, 12.0 * m)
+            p.drawPath(path)
+
         elif name == "download":
             p.drawLine(QPointF(8.0 * m, 2.5 * m), QPointF(8.0 * m, 10.0 * m))
             p.drawLine(QPointF(5.0 * m, 7.5 * m), QPointF(8.0 * m, 10.5 * m))

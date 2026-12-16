@@ -3,8 +3,8 @@
     "geometry": [
       1672.0,
       1389.0,
-      609.0,
-      176.0
+      608.0,
+      212.0
     ],
     "display": "78692035-3a04-52f3-a2bf-1133155ae828",
     "expanded": false,
@@ -24,5 +24,8 @@
   },
   "obs": {
     "password": "PTepJCI1DLK3WVuh"
+  },
+  "gpu": {
+    "mode": "merged"
   }
 }

@@ -16,12 +16,12 @@ global-hotkey = "0.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 raw-window-handle = "0.6"
-obws = "0.13"
+obws = "0.15"
 
 [dependencies.sysinfo]
 version = "0.40"
 default-features = false
-features = ["system", "network"]
+features = ["system", "network", "gpu"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
@@ -34,8 +34,8 @@ windows = { version = "0.101", features = [
   "Win32_System_LibraryLoader",
 ] }
 nvml-wrapper = "0.13"
-ddc-hi = "0.4"
-windows-registry = "0.101"
+ddc-hi = "0.4.1"
+#windows-registry = "0.101"
 
 [profile.release]
 opt-level = 3

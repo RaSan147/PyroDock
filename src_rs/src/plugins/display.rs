@@ -211,7 +211,13 @@ impl Plugin for DisplayPlugin {
                 }
             }
             "brightness_down" => {
-                let value = self.state.lock().ok().and_then(|s| s.brightness).map(|b| (b - BRIGHTNESS_STEP).max(0)).unwrap_or(0);
+                let value = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.brightness)
+                    .map(|b| (b - BRIGHTNESS_STEP).max(0))
+                    .unwrap_or(0);
                 let _ = self.tx.send(DisplayCommand::Set {
                     index: selected,
                     brightness: true,
@@ -219,7 +225,13 @@ impl Plugin for DisplayPlugin {
                 });
             }
             "brightness_up" => {
-                let value = self.state.lock().ok().and_then(|s| s.brightness).map(|b| (b + BRIGHTNESS_STEP).min(100)).unwrap_or(50);
+                let value = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.brightness)
+                    .map(|b| (b + BRIGHTNESS_STEP).min(100))
+                    .unwrap_or(50);
                 let _ = self.tx.send(DisplayCommand::Set {
                     index: selected,
                     brightness: true,
@@ -227,7 +239,13 @@ impl Plugin for DisplayPlugin {
                 });
             }
             "contrast_down" => {
-                let value = self.state.lock().ok().and_then(|s| s.contrast).map(|c| (c - BRIGHTNESS_STEP).max(0)).unwrap_or(0);
+                let value = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.contrast)
+                    .map(|c| (c - BRIGHTNESS_STEP).max(0))
+                    .unwrap_or(0);
                 let _ = self.tx.send(DisplayCommand::Set {
                     index: selected,
                     brightness: false,
@@ -235,7 +253,13 @@ impl Plugin for DisplayPlugin {
                 });
             }
             "contrast_up" => {
-                let value = self.state.lock().ok().and_then(|s| s.contrast).map(|c| (c + BRIGHTNESS_STEP).min(100)).unwrap_or(50);
+                let value = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.contrast)
+                    .map(|c| (c + BRIGHTNESS_STEP).min(100))
+                    .unwrap_or(50);
                 let _ = self.tx.send(DisplayCommand::Set {
                     index: selected,
                     brightness: false,
@@ -273,7 +297,11 @@ impl Plugin for DisplayPlugin {
                 return gpui::div().into_any_element();
             };
             (
-                state.names.get(state.selected).cloned().unwrap_or_else(|| "No monitor".into()),
+                state
+                    .names
+                    .get(state.selected)
+                    .cloned()
+                    .unwrap_or_else(|| "No monitor".into()),
                 state.brightness,
                 state.contrast,
                 state.brightness_error.clone(),
@@ -285,10 +313,7 @@ impl Plugin for DisplayPlugin {
             "display",
             "monitor_prev",
             "monitor_next",
-            widgets::detail_text(
-                format!("Monitor: {name}"),
-                color::TEXT_SECONDARY,
-            ),
+            widgets::detail_text(format!("Monitor: {name}"), color::TEXT_SECONDARY),
             // widgets::NavigationIcon::Text("‹"),
             // widgets::NavigationIcon::Text("›"),
             widgets::NavigationIcon::Svg("chevron-left"),
@@ -351,9 +376,9 @@ fn slider_row(
 
 fn displays() -> Vec<Display> {
     let all = Display::enumerate();
-    // ddc-hi enumerates the same physical monitors through both the Windows
-    // monitor-config API and NVAPI on NVIDIA systems.  Prefer WinAPI (the
-    // non-WMI backend) so two monitors don't show up four times.
+    // ddc-hi can enumerate the same physical monitors through both the Windows
+    // monitor-config API and NVAPI on NVIDIA systems. Prefer WinAPI to preserve
+    // the full Windows monitor list without duplicate entries.
     if all
         .iter()
         .any(|display| display.info.backend == ddc_hi::Backend::WinApi)

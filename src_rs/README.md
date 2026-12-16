@@ -34,7 +34,8 @@ argument to use a file other than `config.tmp.json` in the working directory.
   header pill bar right-click opens the same menu.
 - Perf charts (GPU, System) sample once per second and ease between samples with
   a one-sample delay while the dock is open.
-- Plugins: GPU (NVML), System (CPU/RAM/network with sparklines), Currency
+- Plugins: GPU (all Windows adapters via DXGI/GPU counters, with NVML
+  temperature support where available), System (CPU/RAM/network with sparklines), Currency
   (Frankfurter rates, typed amount, popup currency selector, clipboard copy),
   OBS (obws WebSocket polling, record/stream/pause, mic/desktop mute, open
   recordings folder), VPN (WARP/OpenVPN discovery and

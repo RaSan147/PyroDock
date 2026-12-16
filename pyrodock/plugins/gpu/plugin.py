@@ -2,87 +2,51 @@ from __future__ import annotations
 
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtCore import Slot
+from PySide6.QtWidgets import QMenu
 
 from ...core.plugin import Plugin, PluginContext
+from ...core.sampler import PeriodicSampler
+from ...ui.chart import HistoryChart
 from ...ui.theme import Colors
 from ...ui.widgets import Tile
 from .monitor import GpuMonitor
 
 _FIGURE_SPACE = "\u2007"
+_HISTORY_LENGTH = 120
+_SAMPLE_INTERVAL_SECONDS = 0.5
 
 
-class GpuHistory(QWidget):
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self._gpu: list[int] = []
-        self._vram: list[float] = []
-        self.setFixedHeight(56)
-        self.setAccessibleName("GPU and VRAM usage history")
-        self.setToolTip("GPU utilization and VRAM usage over approximately one minute")
+def _selected_temperature(snapshots: list[dict], mode: str | int) -> int | None:
+    if not snapshots:
+        return None
+    if mode == "merged":
+        temperatures = [
+            snapshot["temperature_c"]
+            for snapshot in snapshots
+            if snapshot.get("temperature_c") is not None
+        ]
+        return max(temperatures, default=None)
+    index = mode if isinstance(mode, int) and mode < len(snapshots) else 0
+    return snapshots[index].get("temperature_c")
 
-    def sizeHint(self) -> QSize:
-        return QSize(200, 56)
 
-    def set_samples(self, gpu: list[int], vram: list[float]) -> None:
-        self._gpu = gpu
-        self._vram = vram
-        self.update()
+def _normalized_mode(mode: object, snapshots: list[dict]) -> str | int:
+    if mode == "merged":
+        return "merged"
+    if type(mode) is int and 0 <= mode < len(snapshots):
+        return mode
+    return "merged"
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        plot = self.rect().adjusted(2, 14, -3, -3)
 
-        painter.setPen(QColor(Colors.ACCENT))
-        painter.drawText(2, 11, "GPU")
-        painter.setPen(QColor(Colors.WARNING))
-        painter.drawText(38, 11, "VRAM")
-
-        painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
-        for level in (0.33, 0.66):
-            y = plot.bottom() - plot.height() * level
-            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-
-        self._draw_series(painter, plot, self._gpu, Colors.ACCENT)
-        self._draw_series(painter, plot, self._vram, Colors.WARNING)
-
-    @staticmethod
-    def _draw_series(
-        painter: QPainter,
-        plot: QRect,
-        values: list[int] | list[float],
-        color: str,
-    ) -> None:
-        if not values:
-            return
-        max_pts = 60
-        n = len(values)
-        start_idx = max(0, max_pts - n)
-        path = QPainterPath()
-        pts: list[QPointF] = []
-        for index, value in enumerate(values):
-            x = plot.left() + plot.width() * (start_idx + index) / max(1, max_pts - 1)
-            y = plot.bottom() - plot.height() * max(0.0, min(100.0, float(value))) / 100.0
-            pt = QPointF(x, y)
-            pts.append(pt)
-            if index == 0:
-                path.moveTo(pt)
-            else:
-                path.lineTo(pt)
-        if len(pts) == 1:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(pts[0], 2.5, 2.5)
-            return
-        painter.setPen(QPen(QColor(color), 1.8))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(path)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(color))
-        painter.drawEllipse(pts[-1], 2.5, 2.5)
+def _page_snapshot(
+    snapshots: list[dict], merged: dict | None, mode: str | int
+) -> dict | None:
+    if mode == "merged":
+        return merged
+    if type(mode) is int and 0 <= mode < len(snapshots):
+        return snapshots[mode]
+    return merged
 
 
 class GpuPlugin(Plugin):
@@ -93,22 +57,55 @@ class GpuPlugin(Plugin):
 
     def __init__(self, ctx: PluginContext):
         super().__init__(ctx)
-        self._monitor = GpuMonitor()
+        self._monitor: GpuMonitor | None = None
         self._last_snap: dict | None = None
+        self._merged_snap: dict | None = None
+        self._snapshots: list[dict] = []
+        self._gpu_available = False
         self._mode = ctx.config.get("mode", default="merged")
-        self._history: deque[tuple[int, float]] = deque(maxlen=30)
-        self._chart: GpuHistory | None = None
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._refresh)
-        self._timer.start(2000)
+        self._history: deque[tuple[float, float, float, float | None]] = deque(
+            maxlen=_HISTORY_LENGTH + 1
+        )
+        self._chart: HistoryChart | None = None
+        self._sampler = PeriodicSampler(
+            self._sample,
+            _SAMPLE_INTERVAL_SECONDS,
+            "gpu-monitor",
+            self,
+        )
+        self._sampler.sample_ready.connect(self._apply_sample)
+        self._sampler.start()
 
     def create_tile(self) -> Tile:
         tile = Tile(self.icon)
         tile.title("GPU").subtitle("Loading...")
-        tile.action("refresh", "Cycle display mode", self._cycle_mode)
-        self._chart = GpuHistory()
+        tile.action("chevron-right", "Next GPU / display mode", self._cycle_mode)
+        self._chart = HistoryChart(
+            [
+                ("GPU", Colors.ACCENT),
+                ("VRAM", Colors.WARNING),
+                ("Temp °C", Colors.DANGER),
+            ],
+            "0–100% / °C",
+            history_len=_HISTORY_LENGTH,
+            sample_interval=_SAMPLE_INTERVAL_SECONDS,
+        )
         tile.add_detail_widget(self._chart)
         self._tile = tile
+        if self._history:
+            self._chart.set_samples(
+                [
+                    [(sample[0], sample[1]) for sample in self._history],
+                    [(sample[0], sample[2]) for sample in self._history],
+                    [
+                        (sample[0], sample[3])
+                        for sample in self._history
+                        if sample[3] is not None
+                    ],
+                ]
+            )
+        if self._snapshots:
+            self._update_tile()
         self._refresh()
         return tile
 
@@ -120,10 +117,17 @@ class GpuPlugin(Plugin):
         vram_used = snap["vram_used_mb"] / 1024.0
         vram_total = snap["vram_total_mb"] / 1024.0
         pct_text = str(pct).rjust(3, _FIGURE_SPACE)
-        vram_used_text = f"{vram_used:.1f}".rjust(5, _FIGURE_SPACE)
-        vram_total_text = f"{vram_total:.0f}".rjust(4, _FIGURE_SPACE)
+        if vram_total:
+            memory_text = (
+                f"{vram_used:.1f}".rjust(5, _FIGURE_SPACE)
+                + "/"
+                + f"{vram_total:.0f}".rjust(4, _FIGURE_SPACE)
+                + "G"
+            )
+        else:
+            memory_text = f"{vram_used:.1f}G used"
         color = "success" if pct < 40 else "warning" if pct < 75 else "danger"
-        return (f"GPU {pct_text}% · {vram_used_text}/{vram_total_text}G", color)
+        return (f"GPU {pct_text}% · {memory_text}", color)
 
     def header_gpu_temperature(self) -> str | None:
         temperature = (
@@ -141,32 +145,78 @@ class GpuPlugin(Plugin):
         return m
 
     def dispose(self) -> None:
-        self._timer.stop()
+        self._sampler.stop()
 
     def _refresh(self) -> None:
-        if self._tile is None:
-            return
-        if not self._monitor.available:
-            self._last_snap = None
-            self._tile.title("No NVIDIA GPU").subtitle("NVML unavailable")
-            self._tile.set_status("muted")
-            self.header_changed.emit()
-            return
+        self._sampler.request()
 
-        snaps = self._monitor.snapshot()
+    def _sample(self) -> tuple[bool, list[dict], dict | None]:
+        if self._monitor is None:
+            self._monitor = GpuMonitor()
+        available = self._monitor.available
+        snaps = self._monitor.snapshot() if available else []
+        return available, snaps, self._monitor.merged(snaps)
+
+    @Slot(object, float)
+    def _apply_sample(self, sample: object, sampled_at: float) -> None:
+        if not isinstance(sample, tuple) or len(sample) != 3:
+            raise TypeError("GPU monitor returned an invalid sample")
+        available, snaps, merged = sample
+        self._gpu_available = bool(available)
+        if not isinstance(snaps, list):
+            raise TypeError("GPU monitor returned invalid device snapshots")
+        self._mode = _normalized_mode(self._mode, snaps)
+        if self.ctx.config.get("mode") != self._mode:
+            self.ctx.config.set("mode", self._mode)
         if not snaps:
             self._last_snap = None
-            self._tile.title("No devices").subtitle("")
-            self._tile.set_status("muted")
+            self._merged_snap = None
+            self._snapshots = []
+            if self._tile is not None:
+                message = (
+                    "GPU counters unavailable"
+                    if self._gpu_available
+                    else "GPU monitoring unavailable"
+                )
+                self._tile.title("No GPU detected").subtitle(message)
+                self._tile.set_status("muted")
             self.header_changed.emit()
             return
 
-        self._last_snap = self._monitor.merged(snaps)
+        if not isinstance(merged, dict):
+            raise TypeError("GPU monitor returned an invalid sample")
+        self._snapshots = snaps
+        self._merged_snap = merged
+        self._last_snap = _page_snapshot(snaps, merged, self._mode)
+        gpu_percent, vram_percent = self._displayed_values(snaps)
+        temperature = _selected_temperature(snaps, self._mode)
+        self._history.append(
+            (
+                sampled_at,
+                gpu_percent,
+                vram_percent,
+                None if temperature is None else float(temperature),
+            )
+        )
+        if self._chart is not None:
+            self._chart.set_samples(
+                [
+                    [(sample[0], sample[1]) for sample in self._history],
+                    [(sample[0], sample[2]) for sample in self._history],
+                    [
+                        (sample[0], sample[3])
+                        for sample in self._history
+                        if sample[3] is not None
+                    ],
+                ]
+            )
+        self._update_tile()
+
+    def _displayed_values(self, snaps: list[dict]) -> tuple[float, float]:
         if self._mode == "merged":
             used_mb = sum(s["vram_used_mb"] for s in snaps)
             total_mb = sum(s["vram_total_mb"] for s in snaps)
             gpu_percent = sum(s["gpu_percent"] for s in snaps) // len(snaps)
-            label = f"{len(snaps)} GPUs"
         else:
             idx = (
                 self._mode
@@ -177,19 +227,42 @@ class GpuPlugin(Plugin):
             used_mb = snap["vram_used_mb"]
             total_mb = snap["vram_total_mb"]
             gpu_percent = snap["gpu_percent"]
+        vram_percent = used_mb * 100 / total_mb if total_mb else 0.0
+        return gpu_percent, vram_percent
+
+    def _update_tile(self) -> None:
+        if self._tile is None or not self._snapshots:
+            return
+        if self._mode == "merged":
+            used_mb = sum(s["vram_used_mb"] for s in self._snapshots)
+            total_mb = sum(s["vram_total_mb"] for s in self._snapshots)
+            gpu_percent = (
+                sum(s["gpu_percent"] for s in self._snapshots)
+                // len(self._snapshots)
+            )
+            label = f"All GPUs ({len(self._snapshots)})"
+        else:
+            idx = (
+                self._mode
+                if isinstance(self._mode, int) and self._mode < len(self._snapshots)
+                else 0
+            )
+            snap = self._snapshots[idx]
+            used_mb = snap["vram_used_mb"]
+            total_mb = snap["vram_total_mb"]
+            gpu_percent = snap["gpu_percent"]
             label = snap["name"]
 
         self._tile.title(f"{label} · GPU {gpu_percent}%")
-        self._tile.subtitle(
-            f"VRAM {used_mb / 1024:.1f}/{total_mb / 1024:.1f} GB"
+        memory_text = (
+            f"GPU memory {used_mb / 1024:.1f}/{total_mb / 1024:.1f} GB"
+            if total_mb
+            else f"GPU memory {used_mb / 1024:.1f} GB used"
         )
-        vram_percent = used_mb * 100 / total_mb if total_mb else 0.0
-        self._history.append((gpu_percent, vram_percent))
-        if self._chart is not None:
-            self._chart.set_samples(
-                [sample[0] for sample in self._history],
-                [sample[1] for sample in self._history],
-            )
+        temperature = _selected_temperature(self._snapshots, self._mode)
+        if temperature is not None:
+            memory_text += f" · {temperature}°C"
+        self._tile.subtitle(memory_text)
         status = (
             "success" if gpu_percent < 40
             else "warning" if gpu_percent < 75
@@ -199,16 +272,17 @@ class GpuPlugin(Plugin):
         self.header_changed.emit()
 
     def _cycle_mode(self) -> None:
-        if not self._monitor.available:
+        if not self._gpu_available or not self._snapshots:
             return
-        snaps = self._monitor.snapshot()
-        if not snaps:
-            return
-        modes: list = ["merged", *range(len(snaps))]
+        modes: list = ["merged", *range(len(self._snapshots))]
         try:
             i = modes.index(self._mode)
         except ValueError:
             i = 0
         self._mode = modes[(i + 1) % len(modes)]
         self.ctx.config.set("mode", self._mode)
-        self._refresh()
+        self._last_snap = _page_snapshot(
+            self._snapshots, self._merged_snap, self._mode
+        )
+        self._update_tile()
+        self._sampler.request()

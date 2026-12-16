@@ -82,12 +82,9 @@ impl ObsPlugin {
             let config = config.borrow();
             ObsSettings::from_config(&config)
         };
-        let url_input = widgets::TextInput::new(
-            url_focus,
-            "ws://127.0.0.1:4455",
-            widgets::InputMode::Text,
-        )
-        .with_text(settings.url.clone());
+        let url_input =
+            widgets::TextInput::new(url_focus, "ws://127.0.0.1:4455", widgets::InputMode::Text)
+                .with_text(settings.url.clone());
         let key_input =
             widgets::TextInput::new(key_focus, "WebSocket key", widgets::InputMode::Text)
                 .with_text(settings.password.clone());
@@ -470,11 +467,7 @@ impl Plugin for ObsPlugin {
     }
 
     fn tick(&mut self, _cx: &mut Context<DockView>) {
-        let resolved = self
-            .auto_key
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        let resolved = self.auto_key.lock().ok().and_then(|mut slot| slot.take());
         if let Some(password) = resolved {
             if self.key_input.text() != password {
                 self.key_input.set_text(password.clone());
@@ -493,14 +486,21 @@ impl Plugin for ObsPlugin {
         }
         items.push(MenuEntry::new("Reconnect", "reconnect"));
         items.push(MenuEntry::new("Mute/Unmute microphone", "toggle_mic"));
-        items.push(MenuEntry::new("Mute/Unmute desktop audio", "toggle_desktop"));
+        items.push(MenuEntry::new(
+            "Mute/Unmute desktop audio",
+            "toggle_desktop",
+        ));
         items.push(MenuEntry::new("Open recordings folder", "open_folder"));
         items
     }
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
         let state = self.state.lock().map(|s| s.clone()).unwrap_or_default();
-        let record_label = if state.recording { "Stop Rec" } else { "Start Rec" };
+        let record_label = if state.recording {
+            "Stop Rec"
+        } else {
+            "Start Rec"
+        };
         let pause_label = if state.paused { "Resume" } else { "Pause" };
         let stream_label = if state.streaming {
             "Stop Stream"
@@ -584,13 +584,7 @@ impl Plugin for ObsPlugin {
                     .gap(gpui::px(4.))
                     .child(url_field)
                     .child(key_field)
-                    .child(widgets::text_button(
-                        cx,
-                        "obs",
-                        "connect",
-                        "Connect",
-                        true,
-                    )),
+                    .child(widgets::text_button(cx, "obs", "connect", "Connect", true)),
             )
             .into_any_element()
     }
@@ -708,13 +702,16 @@ impl ObsSettings {
             let host = &stripped[..end];
             let after = &stripped[end + 1..];
             let port = if let Some(port) = after.strip_prefix(':') {
-                port.parse::<u16>().map_err(|_| "invalid port".to_string())?
+                port.parse::<u16>()
+                    .map_err(|_| "invalid port".to_string())?
             } else {
                 4455
             };
             (host, port)
         } else if let Some((host, port)) = authority.rsplit_once(':') {
-            let port = port.parse::<u16>().map_err(|_| "invalid port".to_string())?;
+            let port = port
+                .parse::<u16>()
+                .map_err(|_| "invalid port".to_string())?;
             (host, port)
         } else {
             (authority, 4455)
@@ -729,25 +726,28 @@ impl ObsSettings {
         let config = obws::client::ConnectConfig {
             host: self.host.as_str(),
             port: self.port,
+            dangerous: None,
             password: if self.password.is_empty() {
                 None
             } else {
                 Some(self.password.as_str())
             },
             event_subscriptions: Some(obws::requests::EventSubscription::NONE),
-            broadcast_capacity: None,
+            broadcast_capacity: obws::client::DEFAULT_BROADCAST_CAPACITY,
             connect_timeout: Duration::from_secs(3),
         };
-        obws::Client::connect_with_config(config).await.map_err(|error| {
-            let mut text = error.to_string();
-            let mut source = std::error::Error::source(&error);
-            while let Some(cause) = source {
-                text.push_str(": ");
-                text.push_str(&cause.to_string());
-                source = cause.source();
-            }
-            text
-        })
+        obws::Client::connect_with_config(config)
+            .await
+            .map_err(|error| {
+                let mut text = error.to_string();
+                let mut source = std::error::Error::source(&error);
+                while let Some(cause) = source {
+                    text.push_str(": ");
+                    text.push_str(&cause.to_string());
+                    source = cause.source();
+                }
+                text
+            })
     }
 }
 
@@ -768,7 +768,11 @@ fn local_obs_password() -> Option<String> {
         .join("config.json");
     let text = std::fs::read_to_string(path).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
-    if !value.get("server_enabled").and_then(Value::as_bool).unwrap_or(true) {
+    if !value
+        .get("server_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+    {
         return None;
     }
     let password = value.get("server_password")?.as_str()?.to_string();
@@ -834,11 +838,7 @@ async fn refresh(
                 } else {
                     tracing::warn!(%error, "OBS WebSocket connect failed");
                 }
-                let error = if connection_refused {
-                    ""
-                } else {
-                    &error
-                };
+                let error = if connection_refused { "" } else { &error };
                 publish(state, false, false, false, false, "", error);
                 return;
             }
@@ -877,11 +877,7 @@ async fn refresh(
             } else {
                 tracing::warn!(%error, "OBS WebSocket request failed");
             }
-            let error = if connection_refused {
-                ""
-            } else {
-                &error
-            };
+            let error = if connection_refused { "" } else { &error };
             publish(state, false, false, false, false, "", error);
         }
     }
@@ -965,7 +961,11 @@ async fn toggle_audio(client: &obws::Client, desktop: bool) -> Result<String, St
         .map_err(|error| error.to_string())?;
     Ok(format!(
         "{} {}",
-        if desktop { "Desktop audio" } else { "Microphone" },
+        if desktop {
+            "Desktop audio"
+        } else {
+            "Microphone"
+        },
         if muted { "muted" } else { "unmuted" }
     ))
 }
@@ -995,11 +995,19 @@ async fn open_record_folder(client: &obws::Client) -> Result<String, String> {
 }
 
 async fn toggle_record(client: &obws::Client) -> Result<(), String> {
-    let status = client.recording().status().await.map_err(|e| e.to_string())?;
+    let status = client
+        .recording()
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
     if status.active {
         client.recording().stop().await.map_err(|e| e.to_string())?;
     } else {
-        client.recording().start().await.map_err(|e| e.to_string())?;
+        client
+            .recording()
+            .start()
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1014,11 +1022,19 @@ async fn toggle_pause(client: &obws::Client) -> Result<(), String> {
 }
 
 async fn toggle_stream(client: &obws::Client) -> Result<(), String> {
-    let status = client.streaming().status().await.map_err(|e| e.to_string())?;
+    let status = client
+        .streaming()
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
     if status.active {
         client.streaming().stop().await.map_err(|e| e.to_string())?;
     } else {
-        client.streaming().start().await.map_err(|e| e.to_string())?;
+        client
+            .streaming()
+            .start()
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1029,12 +1045,11 @@ fn launch_obs() -> (bool, String) {
         candidates.push(PathBuf::from(program_files).join("obs-studio/bin/64bit/obs64.exe"));
     }
     if let Ok(program_files_x86) = std::env::var("ProgramFiles(x86)") {
-        candidates.push(
-            PathBuf::from(program_files_x86).join("obs-studio/bin/64bit/obs64.exe"),
-        );
+        candidates.push(PathBuf::from(program_files_x86).join("obs-studio/bin/64bit/obs64.exe"));
     }
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(local_app_data).join("Programs/obs-studio/bin/64bit/obs64.exe"));
+        candidates
+            .push(PathBuf::from(local_app_data).join("Programs/obs-studio/bin/64bit/obs64.exe"));
     }
     for exe in candidates {
         if exe.is_file() {

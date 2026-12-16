@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import math
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QWidget
+from PySide6.QtCore import QSize, Slot
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget
 
 from ...core.plugin import Plugin, PluginContext
+from ...core.sampler import PeriodicSampler
+from ...ui.chart import HistoryChart
 from ...ui.icons import get_icon
 from ...ui.theme import Colors
 from ...ui.widgets import Tile
 from .monitor import SystemMonitor
 
 _FIGURE_SPACE = "\u2007"
+_HISTORY_LENGTH = 120
+_SAMPLE_INTERVAL_SECONDS = 0.5
 
 
 def _format_rate(bps: float) -> str:
@@ -23,6 +27,21 @@ def _format_rate(bps: float) -> str:
         return f"{kbps:.0f} KB/s"
     mbps = kbps / 1024.0
     return f"{mbps:.1f} MB/s"
+
+
+def _nice_network_scale(peak_bps: float) -> float:
+    value = max(peak_bps, 1024.0)
+    base = 10.0 ** math.floor(math.log10(value))
+    fraction = value / base
+    if fraction <= 1.0:
+        step = 1.0
+    elif fraction <= 2.0:
+        step = 2.0
+    elif fraction <= 5.0:
+        step = 5.0
+    else:
+        step = 10.0
+    return step * base
 
 
 class NetworkRates(QWidget):
@@ -63,79 +82,53 @@ class NetworkRates(QWidget):
 class SystemHistory(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._cpu: list[int] = []
-        self._ram: list[float] = []
-        self._net: list[float] = []
-        self.setFixedHeight(56)
+        self.setFixedHeight(138)
         self.setAccessibleName("CPU, RAM, and network usage history")
         self.setToolTip("CPU, RAM, and network usage over approximately one minute")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self._usage_chart = HistoryChart(
+            [("CPU", Colors.ACCENT), ("RAM", Colors.WARNING)],
+            "0–100%",
+            history_len=_HISTORY_LENGTH,
+            sample_interval=_SAMPLE_INTERVAL_SECONDS,
+            parent=self,
+        )
+        self._network_chart = HistoryChart(
+            [("DOWN", Colors.SUCCESS), ("UP", Colors.ACCENT)],
+            f"max {_format_rate(1024)}",
+            history_len=_HISTORY_LENGTH,
+            sample_interval=_SAMPLE_INTERVAL_SECONDS,
+            parent=self,
+        )
+        layout.addWidget(self._usage_chart)
+        layout.addWidget(self._network_chart)
 
     def sizeHint(self) -> QSize:
-        return QSize(200, 56)
+        return QSize(200, 138)
 
     def set_samples(
-        self, cpu: list[int], ram: list[float], net: list[float]
+        self, samples: list[tuple[float, int, float, float, float]]
     ) -> None:
-        self._cpu = cpu
-        self._ram = ram
-        self._net = net
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        plot = self.rect().adjusted(2, 14, -3, -3)
-
-        painter.setPen(QColor(Colors.ACCENT))
-        painter.drawText(2, 11, "CPU")
-        painter.setPen(QColor(Colors.WARNING))
-        painter.drawText(36, 11, "RAM")
-        painter.setPen(QColor(Colors.SUCCESS))
-        painter.drawText(72, 11, "NET")
-
-        painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
-        for level in (0.33, 0.66):
-            y = plot.bottom() - plot.height() * level
-            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-
-        self._draw_series(painter, plot, self._cpu, Colors.ACCENT)
-        self._draw_series(painter, plot, self._ram, Colors.WARNING)
-        self._draw_series(painter, plot, self._net, Colors.SUCCESS)
-
-    @staticmethod
-    def _draw_series(
-        painter: QPainter,
-        plot: QRect,
-        values: list[int] | list[float],
-        color: str,
-    ) -> None:
-        if not values:
+        if not samples:
             return
-        max_pts = 60
-        n = len(values)
-        start_idx = max(0, max_pts - n)
-        path = QPainterPath()
-        pts: list[QPointF] = []
-        for index, value in enumerate(values):
-            x = plot.left() + plot.width() * (start_idx + index) / max(1, max_pts - 1)
-            y = plot.bottom() - plot.height() * max(0.0, min(100.0, float(value))) / 100.0
-            pt = QPointF(x, y)
-            pts.append(pt)
-            if index == 0:
-                path.moveTo(pt)
-            else:
-                path.lineTo(pt)
-        if len(pts) == 1:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(pts[0], 2.5, 2.5)
-            return
-        painter.setPen(QPen(QColor(color), 1.8))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(path)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(color))
-        painter.drawEllipse(pts[-1], 2.5, 2.5)
+        self._usage_chart.set_samples(
+            [
+                [(sample[0], float(sample[1])) for sample in samples],
+                [(sample[0], sample[2]) for sample in samples],
+            ]
+        )
+
+        peak_bps = max(max(sample[3], sample[4]) for sample in samples)
+        scale = _nice_network_scale(peak_bps)
+        self._network_chart.set_scale_label(f"max {_format_rate(scale)}")
+        self._network_chart.set_samples(
+            [
+                [(sample[0], sample[3] * 100.0 / scale) for sample in samples],
+                [(sample[0], sample[4] * 100.0 / scale) for sample in samples],
+            ]
+        )
 
 
 class SystemPlugin(Plugin):
@@ -146,14 +139,21 @@ class SystemPlugin(Plugin):
 
     def __init__(self, ctx: PluginContext):
         super().__init__(ctx)
-        self._monitor = SystemMonitor()
+        self._monitor: SystemMonitor | None = None
         self._last_snap: dict | None = None
-        self._history: deque[tuple[int, float, float]] = deque(maxlen=30)
+        self._history: deque[tuple[float, int, float, float, float]] = deque(
+            maxlen=_HISTORY_LENGTH + 1
+        )
         self._chart: SystemHistory | None = None
         self._network_rates: NetworkRates | None = None
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._refresh)
-        self._timer.start(2000)
+        self._sampler = PeriodicSampler(
+            self._sample,
+            _SAMPLE_INTERVAL_SECONDS,
+            "system-monitor",
+            self,
+        )
+        self._sampler.sample_ready.connect(self._apply_sample)
+        self._sampler.start()
 
     def create_tile(self) -> Tile:
         tile = Tile(self.icon)
@@ -164,6 +164,10 @@ class SystemPlugin(Plugin):
         self._chart = SystemHistory()
         tile.add_detail_widget(self._chart)
         self._tile = tile
+        if self._history:
+            self._chart.set_samples(list(self._history))
+        if self._last_snap is not None:
+            self._update_tile(self._last_snap)
         self._refresh()
         return tile
 
@@ -192,46 +196,58 @@ class SystemPlugin(Plugin):
         return m
 
     def dispose(self) -> None:
-        self._timer.stop()
+        self._sampler.stop()
 
     def _refresh(self) -> None:
-        if self._tile is None:
-            return
-        snap = self._monitor.snapshot()
-        self._last_snap = snap
+        self._sampler.request()
+
+    def _sample(self) -> dict | None:
+        if self._monitor is None:
+            self._monitor = SystemMonitor()
+        return self._monitor.snapshot()
+
+    @Slot(object, float)
+    def _apply_sample(self, snap: object, sampled_at: float) -> None:
         if snap is None:
-            self._tile.title("System unavailable")
-            if self._network_rates is not None:
-                self._network_rates.set_rates(None, None)
-            self._tile.set_status("muted")
+            self._last_snap = None
+            if self._tile is not None:
+                self._tile.title("System unavailable")
+                if self._network_rates is not None:
+                    self._network_rates.set_rates(None, None)
+                self._tile.set_status("muted")
             self.header_changed.emit()
             return
 
+        if not isinstance(snap, dict):
+            raise TypeError("System monitor returned an invalid snapshot")
+        self._last_snap = snap
+        cpu_percent = int(snap["cpu_percent"])
+        ram_percent = float(snap["ram_percent"])
+        down_bps = float(snap["net_down_bps"])
+        up_bps = float(snap["net_up_bps"])
+        self._history.append(
+            (sampled_at, cpu_percent, ram_percent, down_bps, up_bps)
+        )
+        if self._chart is not None:
+            self._chart.set_samples(list(self._history))
+
+        self._update_tile(snap)
+        self.header_changed.emit()
+
+    def _update_tile(self, snap: dict) -> None:
+        if self._tile is None:
+            return
         cpu_percent = snap["cpu_percent"]
         ram_used = snap["ram_used_gb"]
         ram_total = snap["ram_total_gb"]
-        ram_percent = snap["ram_percent"]
         down_bps = snap["net_down_bps"]
         up_bps = snap["net_up_bps"]
-
         self._tile.title(f"CPU {cpu_percent}% · RAM {ram_used:.1f}/{ram_total:.0f}G")
         if self._network_rates is not None:
             self._network_rates.set_rates(down_bps, up_bps)
-
-        total_bps = down_bps + up_bps
-        self._history.append((cpu_percent, ram_percent, total_bps))
-        if self._chart is not None:
-            peak_bps = max([s[2] for s in self._history] + [1024 * 100])
-            self._chart.set_samples(
-                [s[0] for s in self._history],
-                [s[1] for s in self._history],
-                [s[2] * 100.0 / peak_bps for s in self._history],
-            )
-
         status = (
             "success" if cpu_percent < 40
             else "warning" if cpu_percent < 75
             else "danger"
         )
         self._tile.set_status(status)
-        self.header_changed.emit()
