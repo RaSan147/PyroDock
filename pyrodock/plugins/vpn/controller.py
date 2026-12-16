@@ -36,20 +36,40 @@ class VpnController:
         self._ovpn_profiles: dict[str, Path] = {}
 
     def get_public_ip(self) -> str:
-        try:
-            resp = requests.get(
-                "https://api64.ipify.org?format=json",
-                headers={"User-Agent": "PyroDock/0.1"},
-                timeout=5,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            address = data.get("ip") if isinstance(data, dict) else None
-            if not isinstance(address, str):
-                return ""
-            return str(ipaddress.ip_address(address))
-        except Exception:
-            return ""
+        sources = (
+            ("https://api64.ipify.org?format=json", "json"),
+            ("https://www.cloudflare.com/cdn-cgi/trace", "cloudflare"),
+            ("https://checkip.amazonaws.com", "plain"),
+            ("https://icanhazip.com", "plain"),
+        )
+        errors = []
+        for url, response_format in sources:
+            try:
+                resp = requests.get(
+                    url,
+                    headers={"User-Agent": "PyroDock/0.1"},
+                    timeout=5,
+                )
+                resp.raise_for_status()
+                body = resp.text
+                if response_format == "json":
+                    data = json.loads(body)
+                    address = data.get("ip") if isinstance(data, dict) else None
+                elif response_format == "cloudflare":
+                    address = None
+                    for line in body.splitlines():
+                        key, separator, value = line.partition("=")
+                        if key == "ip" and separator:
+                            address = value
+                            break
+                else:
+                    address = body.strip()
+                if not isinstance(address, str):
+                    raise ValueError("response did not contain an IP address")
+                return str(ipaddress.ip_address(address.strip()))
+            except (requests.RequestException, ValueError) as exc:
+                errors.append(f"{url}: {exc}")
+        raise RuntimeError("All public IP sources failed: " + "; ".join(errors))
 
     def get_status(self) -> dict:
         ovpn_running = self._openvpn_running()

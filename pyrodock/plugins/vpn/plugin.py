@@ -266,7 +266,7 @@ class VpnPlugin(Plugin):
         if self._public_ip:
             self._ip_label.setText(f"Public IP: {self._public_ip}")
             self._ip_label.setToolTip(
-                "Click to copy public IP · Public egress IP via api64.ipify.org"
+                "Click to copy public IP · Looked up using multiple public IP sources"
             )
             self._ip_label.set_copy_value(self._public_ip)
             self._copy_ip_action.setEnabled(True)
@@ -277,7 +277,7 @@ class VpnPlugin(Plugin):
             self._copy_ip_action.setEnabled(False)
         else:
             self._ip_label.setText("Public IP: checking...")
-            self._ip_label.setToolTip("Public egress IP via api64.ipify.org")
+            self._ip_label.setToolTip("Looked up using multiple public IP sources")
             self._ip_label.set_copy_value("")
             self._copy_ip_action.setEnabled(False)
 

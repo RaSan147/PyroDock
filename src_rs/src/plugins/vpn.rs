@@ -827,26 +827,83 @@ fn openvpn_disconnect_all() -> Result<(), String> {
 }
 
 fn fetch_public_ip() -> (String, String) {
-    match reqwest::blocking::Client::builder()
+    let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
     {
-        Ok(client) => match client
-            .get("https://api64.ipify.org?format=json")
+        Ok(client) => client,
+        Err(error) => return (String::new(), error.to_string()),
+    };
+    let sources = [
+        (
+            "api64.ipify.org",
+            "https://api64.ipify.org?format=json",
+            "json",
+        ),
+        (
+            "Cloudflare trace",
+            "https://www.cloudflare.com/cdn-cgi/trace",
+            "cloudflare",
+        ),
+        (
+            "checkip.amazonaws.com",
+            "https://checkip.amazonaws.com",
+            "plain",
+        ),
+        ("icanhazip.com", "https://icanhazip.com", "plain"),
+    ];
+    let mut errors = Vec::new();
+    for (name, url, format) in sources {
+        let result = client
+            .get(url)
             .header("User-Agent", "PyroDock/0.1")
             .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json::<Value>())
-        {
-            Ok(value) => {
-                let address = value.get("ip").and_then(Value::as_str).unwrap_or("");
-                match address.parse::<IpAddr>() {
-                    Ok(ip) => (ip.to_string(), String::new()),
-                    Err(_) => (String::new(), "invalid address".into()),
-                }
-            }
-            Err(error) => (String::new(), error.to_string()),
-        },
-        Err(error) => (String::new(), error.to_string()),
+            .and_then(|response| response.error_for_status())
+            .and_then(|response| response.text())
+            .map_err(|error| error.to_string());
+        match result.and_then(|body| parse_public_ip(&body, format)) {
+            Ok(ip) => return (ip.to_string(), String::new()),
+            Err(error) => errors.push(format!("{name}: {error}")),
+        }
+    }
+    (
+        String::new(),
+        format!("All public IP sources failed: {}", errors.join("; ")),
+    )
+}
+
+fn parse_public_ip(body: &str, format: &str) -> Result<IpAddr, String> {
+    let address = match format {
+        "json" => serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|value| value.get("ip").and_then(Value::as_str).map(str::to_string)),
+        "cloudflare" => body
+            .lines()
+            .find_map(|line| line.strip_prefix("ip="))
+            .map(str::to_string),
+        _ => Some(body.trim().to_string()),
+    }
+    .ok_or_else(|| "response did not contain an IP address".to_string())?;
+    address
+        .parse::<IpAddr>()
+        .map_err(|error| format!("invalid address: {error}"))
+}
+
+#[cfg(test)]
+mod public_ip_tests {
+    use super::parse_public_ip;
+    use std::net::IpAddr;
+
+    #[test]
+    fn parses_cloudflare_trace_ip() {
+        assert_eq!(
+            parse_public_ip("fl=abc\nip=2001:db8::1\n", "cloudflare").unwrap(),
+            "2001:db8::1".parse::<IpAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_public_ip() {
+        assert!(parse_public_ip("ip=not-an-ip\n", "cloudflare").is_err());
     }
 }
