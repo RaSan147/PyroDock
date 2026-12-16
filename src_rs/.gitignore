@@ -1,0 +1,5 @@
+/target/
+/config.json
+*.log
+screenshot*.png
+crop-*.png

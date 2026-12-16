@@ -3,6 +3,8 @@ from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
+from PySide6.QtCore import QEvent, QObject
+
 from powerdock.plugins.display.plugin import (
     ALT_VKS,
     CTRL_VKS,
@@ -112,6 +114,20 @@ class DisplayControlTests(unittest.TestCase):
             120,
         )
         self.assertIsNone(DisplayPlugin._extract_vk(object()))
+
+    def test_window_deactivation_clears_pressed_virtual_keys(self):
+        plugin = DisplayPlugin.__new__(DisplayPlugin)
+        QObject.__init__(plugin)
+        window = QObject()
+        plugin.ctx = SimpleNamespace(window=window)
+        plugin._pressed_vks = {162, 164}
+
+        consumed = DisplayPlugin.eventFilter(
+            plugin, window, QEvent(QEvent.Type.WindowDeactivate)
+        )
+
+        self.assertFalse(consumed)
+        self.assertFalse(plugin._pressed_vks)
 
     def test_manual_slider_sets_one_selected_control_and_clamps(self):
         monitors = [FakeMonitor(2, 98), FakeMonitor(40, 50)]

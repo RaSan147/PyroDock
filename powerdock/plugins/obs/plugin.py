@@ -167,7 +167,7 @@ class ObsPlugin(Plugin):
         self.header_changed.emit()
 
     def _set_password(self) -> None:
-        dlg = QDialog(None)
+        dlg = QDialog(self._tile.window() if self._tile is not None else None)
         dlg.setWindowTitle("OBS WebSocket Settings")
         dlg.setWindowFlags(
             dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint
@@ -207,10 +207,7 @@ class ObsPlugin(Plugin):
         port = port_spin.value()
         pwd = pwd_edit.text()
 
-        self._controller.host = host
-        self._controller.port = port
-        self._controller.password = pwd
-        self._controller._ws = None
+        self._controller.update_connection_settings(host, port, pwd)
         self.ctx.config.set("host", value=host)
         self.ctx.config.set("port", value=port)
         self.ctx.config.set("password", value=pwd)

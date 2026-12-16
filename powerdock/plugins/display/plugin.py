@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Literal
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSlider, QVBoxLayout, QWidget
 
 from ...core.plugin import Plugin, PluginContext
@@ -67,6 +67,7 @@ class DisplayPlugin(Plugin):
         self._listener = None
         self._hotkeys_available = False
         self._pressed_vks: set[int] = set()
+        self.ctx.window.installEventFilter(self)
         self._last_hotkey_at = 0.0
         self._monitor_combo: NoWheelComboBox | None = None
         self._sliders: dict[DisplayControl, QSlider] = {}
@@ -183,7 +184,17 @@ class DisplayPlugin(Plugin):
     def dispose(self) -> None:
         if self._listener is not None:
             self._listener.stop()
+        self.ctx.window.removeEventFilter(self)
+        self._pressed_vks.clear()
         self._actions.put(None)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            watched is self.ctx.window
+            and event.type() == QEvent.Type.WindowDeactivate
+        ):
+            self._pressed_vks.clear()
+        return super().eventFilter(watched, event)
 
     def _add_slider_row(
         self, layout: QVBoxLayout, control: DisplayControl, label: str

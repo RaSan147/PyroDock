@@ -119,11 +119,7 @@ class VpnPlugin(Plugin):
         return self._public_ip
 
     def primary_action(self) -> None:
-        if self._status.get("warp") == "Connected":
-            self._run_async(self._controller.warp_disconnect, "WARP disconnect requested")
-        else:
-            self._active_ovpn_profile = name
-            self._run_async(self._controller.warp_connect, "WARP connect requested")
+        self._on_profile_btn_clicked()
 
     def menu(self) -> QMenu | None:
         m = QMenu()
@@ -320,7 +316,20 @@ class VpnPlugin(Plugin):
 
     def _on_profile_btn_clicked(self) -> None:
         if self._selected_is_connected():
-            self._disconnect_all()
+            data = self._profile_combo.currentData()
+            if not data:
+                return
+            kind = data[0]
+            if kind == "warp":
+                self._run_async(
+                    self._controller.warp_disconnect,
+                    "WARP disconnect requested",
+                )
+            elif kind == "ovpn":
+                self._run_async(
+                    self._controller.openvpn_disconnect_all,
+                    "OpenVPN disconnect requested",
+                )
         else:
             self._connect_selected_profile()
 
@@ -332,6 +341,7 @@ class VpnPlugin(Plugin):
         if kind == "warp":
             self._run_async(self._controller.warp_connect, "WARP connect requested")
         elif kind == "ovpn" and name:
+            self._active_ovpn_profile = name
             self._run_async(
                 lambda: self._controller.openvpn_connect(name),
                 f"Connecting {name}...",

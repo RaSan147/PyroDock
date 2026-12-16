@@ -1,0 +1,3592 @@
+.\config.json
+---
+{"window": {"geometry": [40,40,360,260]
+  }
+}
+---
+.\instructions.md
+---
+Anyway to make a cool floating window. With Python,that goes with the dock style (RustFiles,option Transparent/glass or mica)
+Pyside6
+Expandable (and retract on blur)
+Multiple Vpn controller built in [reference: [text](p:\C_coding\C#\OVPN_Manager)]
+OBS controller (let me know if you need powertoys dock script) [reference: [text](p:\C_coding\C#\obsControl)]
+Task/perf view (Nvidia GPU,single/multi/merged calculation,vram usage)
+Movable (remembers location + Display,if display change goes to some default lower location)
+Rclick Context (including closing option)
+Don't follow MSFT UI. Use better UI UX and perf.
+Current UI and ICONS sucks ass.
+---
+.\main.py
+---
+from powerdock import run
+if __name__ == "__main__":
+	raise SystemExit(run())
+---
+.\powerdock\__init__.py
+---
+"""VPNDock - floating control dock with plugins."""
+__version__ = "0.1.0"
+from pathlib import Path
+from .app import App
+def run() -> int:
+	app = App(Path.home() / ".config" / "vpndock" / "config.json")
+	return app.exec()
+---
+.\powerdock\__main__.py
+---
+from . import run
+raise SystemExit(run())
+---
+.\powerdock\app.py
+---
+from __future__ import annotations
+import sys
+from pathlib import Path
+from PySide6.QtWidgets import QApplication
+from .config import Config
+from .core.loader import load_plugins
+from .ui.window import DockWindow
+class App:
+	def __init__(self,config_path: Path):
+		self._qapp = QApplication(sys.argv)
+		self._qapp.setApplicationName("vpndock")
+		self._qapp.setQuitOnLastWindowClosed(True)
+		self._config = Config(config_path)
+		self._window = DockWindow(self._config)
+		for plugin_cls in load_plugins():
+			self._window.register_plugin(plugin_cls)
+		self._window.finish_setup()
+	def exec(self) -> int:
+		self._window.show()
+		return self._qapp.exec()
+---
+.\powerdock\config.py
+---
+from __future__ import annotations
+import json
+from pathlib import Path
+class Config:
+	"""JSON-backed config with dotted-key access and manual save."""
+	def __init__(self,path: Path):
+		self._path = path
+		self._data = self._load()
+		self._dirty = False
+	def _load(self) -> dict:
+		if not self._path.exists():return {}
+		try:return json.loads(self._path.read_text("utf-8"))
+		except Exception:return {}
+	def save(self) -> None:
+		if not self._dirty:return
+		self._path.parent.mkdir(parents=True,exist_ok=True)
+		self._path.write_text(json.dumps(self._data,indent=2),"utf-8")
+		self._dirty = False
+	def get(self,*keys,default=None):
+		node = self._data
+		for key in keys:
+			if not isinstance(node,dict) or key not in node:return default
+			node = node[key]
+		return node
+	def set(self,value,*keys) -> None:
+		node = self._data
+		for key in keys[:-1]:
+			if key not in node or not isinstance(node[key],dict):
+				node[key] = {}
+			node = node[key]
+		if node.get(keys[-1]) != value:
+			node[keys[-1]] = value
+			self._dirty = True
+	def scoped(self,scope: str) -> "ScopedConfig":return ScopedConfig(self,scope)
+class ScopedConfig:
+	"""Config view namespaced under one key - what plugins get."""
+	def __init__(self,parent: Config,scope: str):
+		self._parent = parent
+		self._scope = scope
+	def get(self,key: str,default=None):return self._parent.get(self._scope,key,default=default)
+	def set(self,key: str,value) -> None:
+		self._parent.set(value,self._scope,key)
+---
+.\powerdock\core\__init__.py
+---
+"""Core plugin and loader APIs."""
+---
+.\powerdock\core\loader.py
+---
+from __future__ import annotations
+import importlib
+import logging
+from pathlib import Path
+from .plugin import Plugin
+log = logging.getLogger(__name__)
+def load_plugins() -> list[type[Plugin]]:
+	plugins_dir = Path(__file__).resolve().parent.parent / "plugins"
+	package_name = __package__.rsplit(".",1)[0]
+	found: list[type[Plugin]] = []
+	for child in sorted(plugins_dir.iterdir()):
+		if not child.is_dir() or child.name.startswith("_"):
+			continue
+		module_name = f"{package_name}.plugins.{child.name}"
+		try:
+			mod = importlib.import_module(module_name)
+		except Exception:
+			log.exception("failed to import plugin %s",module_name)
+			continue
+		cls = getattr(mod,"PLUGIN",None)
+		if cls is None or not (isinstance(cls,type) and issubclass(cls,Plugin)):
+			log.warning("%s has no PLUGIN symbol;skipping",module_name)
+			continue
+		found.append(cls)
+	found.sort(key=lambda c: (c.priority,c.id))
+	return found
+---
+.\powerdock\core\plugin.py
+---
+from __future__ import annotations
+from abc import ABCMeta,abstractmethod
+from dataclasses import dataclass
+from typing import ClassVar
+from PySide6.QtCore import QObject,Signal
+from PySide6.QtWidgets import QMenu
+from ..config import ScopedConfig
+from ..ui.widgets import Tile
+class PluginMeta(ABCMeta,type(QObject)):
+	pass
+@dataclass
+class PluginContext:
+	"""Services the shell hands to each plugin."""
+	config: ScopedConfig
+	window: QObject
+class Plugin(QObject,metaclass=PluginMeta):
+	id: ClassVar[str]
+	name: ClassVar[str]
+	icon: ClassVar[str] = ""
+	priority: ClassVar[int] = 100
+	header_changed = Signal()
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx.window)
+		self.ctx = ctx
+		self._tile: Tile | None = None
+	@abstractmethod
+	def create_tile(self) -> Tile:
+		"""Build the plugin's tile. Called once by the shell."""
+	def header_text(self) -> tuple[str,str]:
+		"""Return (short label,status color key). Empty label hides the pill."""
+		return ("","muted")
+	def header_subtext(self) -> str:
+		"""Return optional secondary header text."""
+		return ""
+	def header_subtext_value(self) -> str:
+		"""Return the raw value copied from the secondary header text."""
+		return self.header_subtext()
+	def header_currency(self) -> str:
+		"""Return optional converted currency text for the secondary header."""
+		return ""
+	def header_currency_value(self) -> str:
+		"""Return the raw converted value copied from the secondary header."""
+		return ""
+	def header_network_rates(self) -> tuple[str,str] | None:
+		"""Return optional formatted download and upload rates."""
+		return None
+	def header_gpu_temperature(self) -> str | None:
+		"""Return an optional temperature for the secondary header line."""
+		return None
+	def primary_action(self) -> None:
+		"""Called when the header pill is left-clicked."""
+	def menu(self) -> QMenu | None:
+		"""Return a QMenu for right-click. Optional."""
+		return None
+	def dispose(self) -> None:
+		"""Tear down timers / sockets. Called on shutdown."""
+---
+.\powerdock\plugins\__init__.py
+---
+"""Plugins live under this package. Each folder exports PLUGIN."""
+---
+.\powerdock\plugins\currency\__init__.py
+---
+from .plugin import CurrencyPlugin
+PLUGIN = CurrencyPlugin
+---
+.\powerdock\plugins\currency\converter.py
+---
+from __future__ import annotations
+import re
+from decimal import Decimal,ROUND_HALF_UP
+from typing import Any
+_CURRENCY_CODE = re.compile(r"[a-z0-9]+",re.IGNORECASE)
+def parse_currencies(payload: Any) -> dict[str,str]:
+	if not isinstance(payload,list):
+		raise ValueError("Currency-list response must be an array")
+	currencies: dict[str,str] = {}
+	for item in payload:
+		if not isinstance(item,dict) or item.get("type") not in {"currency","crypto"}:
+			continue
+		code = item.get("iso_code")
+		name = item.get("name")
+		if not isinstance(code,str) or not _CURRENCY_CODE.fullmatch(code):
+			continue
+		if not isinstance(name,str):
+			raise ValueError(f"Currency name for {code} must be a string")
+		currencies[code.upper()] = name
+	if not currencies:
+		raise ValueError("Currency-list response contains no currencies")
+	return currencies
+def parse_rate(payload: Any,source: str,target: str) -> Decimal:
+	if not isinstance(payload,dict):
+		raise ValueError("Exchange-rate response must be an object")
+	if str(payload.get("base","")).upper() != source.upper():
+		raise ValueError(f"Exchange-rate response has an unexpected base for {source}")
+	if str(payload.get("quote","")).upper() != target.upper():
+		raise ValueError(f"Exchange-rate response is missing {target}")
+	rate = payload.get("rate")
+	if isinstance(rate,bool) or not isinstance(rate,(int,float,Decimal)):
+		raise ValueError("Exchange-rate response is missing a numeric rate")
+	decimal_rate = Decimal(str(rate))
+	if not decimal_rate.is_finite() or decimal_rate <= 0:
+		raise ValueError(f"Exchange rate for {target} is invalid")
+	return decimal_rate
+def _as_decimal(value: Decimal | float | int) -> Decimal:return value if isinstance(value,Decimal) else Decimal(str(value))
+def _format_amount(value: Decimal | float | int) -> str:
+	decimal_value = _as_decimal(value)
+	if not decimal_value.is_finite():
+		raise ValueError("Amount must be finite")
+	rounded = decimal_value.quantize(Decimal("0.1"),rounding=ROUND_HALF_UP)
+	return f"{rounded:,.1f}"
+def format_conversion(amount: Decimal | float | int,source: str,target: str,rate: Decimal | float | int,) -> str:
+	converted = _as_decimal(amount) * _as_decimal(rate)
+	return (f"{_format_amount(amount)} {source} → "
+		f"{_format_amount(converted)} {target}")
+def format_converted_value(amount: Decimal | float | int,target: str,rate: Decimal | float | int,) -> str:
+	converted = _as_decimal(amount) * _as_decimal(rate)
+	return f"{_format_amount(converted)} {target}"
+---
+.\powerdock\plugins\currency\plugin.py
+---
+from __future__ import annotations
+import logging
+import re
+import threading
+from decimal import Decimal,InvalidOperation
+import requests
+from PySide6.QtCore import QRegularExpression,QTimer,Signal
+from PySide6.QtGui import QGuiApplication,QRegularExpressionValidator
+from PySide6.QtWidgets import (QComboBox,QHBoxLayout,QLabel,QLineEdit,QMenu,QWidget,)
+from ...core.plugin import Plugin,PluginContext
+from ...ui.widgets import ActionButton,NoWheelComboBox,Tile
+from .converter import format_conversion,format_converted_value,parse_currencies,parse_rate
+log = logging.getLogger(__name__)
+CURRENCY_API_URL = "https://api.frankfurter.dev/v2"
+CURRENCY_LIST_URL = f"{CURRENCY_API_URL}/currencies"
+RATE_REFRESH_MS = 15 * 60 * 1000
+_CURRENCY_CODE = re.compile(r"[a-z0-9]+",re.IGNORECASE)
+class CurrencyPlugin(Plugin):
+	id = "currency"
+	name = "Currency"
+	icon = "globe"
+	priority = 20
+	_rate_ready = Signal(int,object,str)
+	_currency_list_ready = Signal(object,str)
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx)
+		self._source = self._configured_currency("from")
+		self._target = self._configured_currency("to")
+		self._amount = self._configured_amount()
+		self._currencies: dict[str,str] = {}
+		self._currency_list_error = ""
+		self._rate: Decimal | None = None
+		self._rate_error = ""
+		self._request_id = 0
+		self._result = ""
+		self._copy_value = ""
+		self._amount_input: QLineEdit | None = None
+		self._source_combo: QComboBox | None = None
+		self._target_combo: QComboBox | None = None
+		self._copy_action: ActionButton | None = None
+		self._rate_ready.connect(self._apply_rate)
+		self._currency_list_ready.connect(self._apply_currency_list)
+		self._refresh_timer = QTimer(self)
+		self._refresh_timer.timeout.connect(self._request_rate)
+		self._refresh_timer.start(RATE_REFRESH_MS)
+		self._load_currencies()
+		self._request_rate()
+	def create_tile(self) -> Tile:
+		tile = Tile(self.icon)
+		tile.title("Currency converter")
+		tile.action("refresh","Refresh currencies and rate",self._refresh_data)
+		self._copy_action = tile.action("copy","Copy converted value",self._copy_conversion)
+		self._copy_action.setEnabled(False)
+		controls = QWidget()
+		controls_layout = QHBoxLayout(controls)
+		controls_layout.setContentsMargins(0,2,0,0)
+		controls_layout.setSpacing(6)
+		self._amount_input = QLineEdit()
+		self._amount_input.setFixedWidth(88)
+		self._amount_input.setPlaceholderText("Amount")
+		self._amount_input.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9]*(?:\.[0-9]{0,12})?"),self._amount_input,))
+		if self._amount is not None:
+			amount_text = format(self._amount,"f")
+			if "." in amount_text:
+				amount_text = amount_text.rstrip("0").rstrip(".")
+			self._amount_input.setText(amount_text)
+		self._amount_input.setToolTip("Amount to convert")
+		self._source_combo = self._currency_combo(self._source)
+		self._target_combo = self._currency_combo(self._target)
+		self._source_combo.currentIndexChanged.connect(self._source_changed)
+		self._target_combo.currentIndexChanged.connect(self._target_changed)
+		self._amount_input.textChanged.connect(self._amount_changed)
+		arrow = QLabel("to")
+		arrow.setObjectName("TileSubtitle")
+		controls_layout.addWidget(self._amount_input)
+		controls_layout.addWidget(self._source_combo,1)
+		controls_layout.addWidget(arrow)
+		controls_layout.addWidget(self._target_combo,1)
+		tile.add_detail_widget(controls)
+		self._tile = tile
+		self._update_tooltip()
+		self._update_conversion()
+		return tile
+	def header_text(self) -> tuple[str,str]:
+		if self._rate is not None and self._amount is not None:return ("FX","success")
+		return ("FX","warning")
+	def header_currency(self) -> str:
+		if self._result:return self._copy_value
+		if not self._source and not self._target and self._amount is None:return ""
+		if self._currency_list_error and not self._currencies:return "Currencies unavailable"
+		if not self._source or not self._target:return "Select currencies"
+		if self._amount is None:return "Enter amount"
+		state = "rate unavailable" if self._rate_error else "loading rate"
+		return f"{self._source} → {self._target} · {state}"
+	def header_currency_value(self) -> str:return self._copy_value
+	def menu(self) -> QMenu | None:
+		menu = QMenu()
+		menu.addAction("Refresh currencies and rate",self._refresh_data)
+		return menu
+	def dispose(self) -> None:
+		self._refresh_timer.stop()
+	def _configured_currency(self,key: str) -> str:
+		value = self.ctx.config.get(key)
+		if value is None or value == "":return ""
+		if isinstance(value,str) and _CURRENCY_CODE.fullmatch(value):return value.upper()
+		log.warning("invalid currency.%s value %r;leaving it unselected",key,value)
+		return ""
+	def _configured_amount(self) -> Decimal | None:
+		value = self.ctx.config.get("amount")
+		if value is None or value == "":return None
+		if isinstance(value,bool) or not isinstance(value,(int,float,str,Decimal)):
+			log.warning("invalid currency.amount value %r;leaving it empty",value)
+			return None
+		try:
+			amount = Decimal(str(value))
+		except (InvalidOperation,ValueError):
+			log.warning("invalid currency.amount value %r;leaving it empty",value)
+			return None
+		if not amount.is_finite() or amount < 0:
+			log.warning("invalid currency.amount value %r;leaving it empty",value)
+			return None
+		return amount
+	def _currency_combo(self,selected: str) -> QComboBox:
+		combo = NoWheelComboBox()
+		combo.setStyleSheet("QComboBox {background: rgba(255,255,255,0.06);border: 1px solid rgba(255,255,255,0.10);"
+			" border-radius: 6px;padding: 3px 6px;font-size: 11px;min-width: 72px;}"
+			"QComboBox::drop-down {border: none;width: 18px;}"
+			"QComboBox QAbstractItemView {background: #14171f;border: 1px solid rgba(255,255,255,0.12);"
+			" selection-background-color: rgba(255,255,255,0.12);}")
+		self._populate_combo(combo,selected)
+		return combo
+	def _populate_combo(self,combo: QComboBox,selected: str) -> None:
+		combo.blockSignals(True)
+		combo.clear()
+		combo.addItem("Select currency","")
+		for code,name in sorted(self._currencies.items()):
+			label = f"{code} · {name}" if name else code
+			combo.addItem(label,code)
+		index = combo.findData(selected) if selected else -1
+		combo.setCurrentIndex(index if index >= 0 else 0)
+		combo.setEnabled(bool(self._currencies))
+		combo.blockSignals(False)
+	def _load_currencies(self) -> None:
+		def fetch() -> None:
+			try:
+				response = requests.get(CURRENCY_LIST_URL,timeout=(3,10))
+				response.raise_for_status()
+				currencies = parse_currencies(response.json())
+			except (requests.RequestException,ValueError) as exc:
+				log.warning("currency list lookup failed: %s",exc)
+				self._currency_list_ready.emit({},str(exc))
+			else:
+				self._currency_list_ready.emit(currencies,"")
+		threading.Thread(target=fetch,daemon=True,name="currency-list").start()
+	def _apply_currency_list(self,currencies: object,error: str) -> None:
+		if isinstance(currencies,dict):
+			self._currencies = currencies
+		self._currency_list_error = error
+		self._update_tooltip()
+		if self._source and self._source not in self._currencies:
+			log.warning("configured source currency %s is not in the live list",self._source)
+			self._source = ""
+		if self._target and self._target not in self._currencies:
+			log.warning("configured target currency %s is not in the live list",self._target)
+			self._target = ""
+		if self._source_combo is not None and self._target_combo is not None:
+			source,target = self._source,self._target
+			self._populate_combo(self._source_combo,source)
+			self._populate_combo(self._target_combo,target)
+			self._source = self._source_combo.currentData() or ""
+			self._target = self._target_combo.currentData() or ""
+		if self._source and self._target:
+			self._request_rate()
+		else:
+			self._update_conversion()
+	def _source_changed(self) -> None:
+		if self._source_combo is None:return
+		self._source = self._source_combo.currentData() or ""
+		self.ctx.config.set("from",self._source)
+		self._request_rate()
+	def _target_changed(self) -> None:
+		if self._target_combo is None:return
+		self._target = self._target_combo.currentData() or ""
+		self.ctx.config.set("to",self._target)
+		self._request_rate()
+	def _amount_changed(self,text: str) -> None:
+		if not text:
+			self._amount = None
+			self.ctx.config.set("amount","")
+		else:
+			try:
+				amount = Decimal(text)
+			except InvalidOperation:
+				self._amount = None
+				self.ctx.config.set("amount","")
+			else:
+				if amount.is_finite() and amount >= 0:
+					self._amount = amount
+					self.ctx.config.set("amount",str(amount))
+				else:
+					self._amount = None
+					self.ctx.config.set("amount","")
+		self._update_conversion()
+	def _refresh_data(self) -> None:
+		self._load_currencies()
+		self._request_rate()
+	def _request_rate(self) -> None:
+		self._request_id += 1
+		request_id = self._request_id
+		source,target = self._source,self._target
+		if not source or not target:
+			self._rate = None
+			self._rate_error = ""
+			self._update_conversion()
+			return
+		self._rate = None
+		self._rate_error = ""
+		self._update_conversion()
+		def fetch() -> None:
+			try:
+				response = requests.get(f"{CURRENCY_API_URL}/rate/{source.lower()}/{target.lower()}",timeout=(3,10),)
+				response.raise_for_status()
+				rate = parse_rate(response.json(),source,target)
+			except (requests.RequestException,ValueError) as exc:
+				log.warning("currency rate lookup failed (%s to %s): %s",source,target,exc)
+				self._rate_ready.emit(request_id,None,str(exc))
+			else:
+				self._rate_ready.emit(request_id,rate,"")
+		threading.Thread(target=fetch,daemon=True,name="currency-rate").start()
+	def _apply_rate(self,request_id: int,rate: object,error: str) -> None:
+		if request_id != self._request_id:return
+		self._rate = rate if isinstance(rate,Decimal) else None
+		self._rate_error = error
+		self._update_tooltip()
+		self._update_conversion()
+	def _update_tooltip(self) -> None:
+		if self._tile is None:return
+		if self._currency_list_error:
+			tooltip = f"Currency list lookup failed: {self._currency_list_error}"
+		elif self._rate_error:
+			tooltip = f"Exchange rate lookup failed: {self._rate_error}"
+		else:
+			tooltip = "Exchange rates from Frankfurter"
+		self._tile.setToolTip(tooltip)
+	def _update_conversion(self) -> None:
+		if self._rate is not None and self._amount is not None:
+			self._result = format_conversion(self._amount,self._source,self._target,self._rate)
+			self._copy_value = format_converted_value(self._amount,self._target,self._rate)
+			subtitle = self._result
+		else:
+			self._result = ""
+			self._copy_value = ""
+			if self._currency_list_error and not self._currencies:
+				subtitle = "Currency list unavailable"
+			elif not self._source or not self._target:
+				subtitle = "Select source and target currencies"
+			elif self._amount is None:
+				subtitle = "Enter an amount"
+			elif self._rate_error:
+				subtitle = "Exchange rate unavailable"
+			else:
+				subtitle = "Loading exchange rate..."
+		if self._tile is not None:
+			self._tile.subtitle(subtitle)
+			self._tile.set_status("success" if self._result else "warning")
+		if self._copy_action is not None:
+			self._copy_action.setEnabled(bool(self._copy_value))
+		self.header_changed.emit()
+	def _copy_conversion(self) -> None:
+		if self._copy_value:
+			QGuiApplication.clipboard().setText(self._copy_value)
+---
+.\powerdock\plugins\display\__init__.py
+---
+from .plugin import DisplayPlugin
+PLUGIN = DisplayPlugin
+---
+.\powerdock\plugins\display\control.py
+---
+from __future__ import annotations
+import ctypes
+import logging
+import math
+import re
+import sys
+from collections.abc import Sequence
+from ctypes import wintypes
+from dataclasses import dataclass
+from fractions import Fraction
+from types import TracebackType
+from typing import Literal,Protocol
+log = logging.getLogger(__name__)
+DisplayControl = Literal["brightness","contrast"]
+BRIGHTNESS_STEP_POINTS = 5
+COMMON_MONITOR_BRANDS = ("Acer","AOC","Apple","ASUS","BenQ","Dell","EIZO","Gigabyte","HP","Huawei","KTC","Koorui","Lenovo","LG","MSI","NEC","Panasonic","Philips","Samsung","Sharp","Sony","TCL","ViewSonic","Xiaomi",)
+_MONITOR_BRAND_PATTERN = re.compile(r"(?<![A-Z0-9])(?:"
+	+ "|".join(re.escape(brand) for brand in COMMON_MONITOR_BRANDS)
+	+ r")(?![A-Z0-9])",re.IGNORECASE,)
+@dataclass(frozen=True)
+class MonitorReading:
+	brightness: int | None
+	contrast: int | None
+	brightness_error: str = ""
+	contrast_error: str = ""
+@dataclass(frozen=True)
+class MonitorScaleResult:
+	updated: dict[int,tuple[int,int]]
+	errors: dict[int,str]
+class VirtualControlPanel(Protocol):
+	description: str
+class MonitorControl(Protocol):
+	vcp: VirtualControlPanel
+	def __enter__(self):...
+	def __exit__(self,exc_type: type[BaseException] | None,exc_value: BaseException | None,traceback: TracebackType | None,):...
+	def get_luminance(self):...
+	def set_luminance(self,value: int):...
+	def get_contrast(self):...
+	def set_contrast(self,value: int):...
+	def get_vcp_capabilities(self) -> dict[str,object]: ...
+def _parse_edid_monitor_name(edid: bytes) -> str | None:
+	for offset in range(54,min(len(edid),126),18):
+		descriptor = edid[offset : offset + 18]
+		if descriptor[:4] == b"\x00\x00\x00\xfc":
+			name = descriptor[5:18].split(b"\n",1)[0]
+			decoded = " ".join(name.decode("ascii",errors="replace").split())
+			return decoded or None
+	return None
+def _read_edid_monitor_name(device_id: str) -> str | None:
+	parts = device_id.split("#")
+	if len(parts) >= 3 and "DISPLAY" in parts[0].upper():
+		device_name,instance = parts[1:3]
+	else:
+		parts = device_id.split("\\")
+		if len(parts) < 3 or parts[0].upper() != "MONITOR":return None
+		device_name,instance = parts[1:3]
+	import winreg
+	key_path = (rf"SYSTEM\CurrentControlSet\Enum\DISPLAY\{device_name}"
+		rf"\{instance}\Device Parameters")
+	try:
+		with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,key_path) as key:
+			edid,_ = winreg.QueryValueEx(key,"EDID")
+	except FileNotFoundError:return None
+	except OSError as exc:
+		log.warning("Could not read the EDID for monitor %s: %s",device_id,exc)
+		return None
+	return _parse_edid_monitor_name(edid) if isinstance(edid,bytes) else None
+def _windows_edid_model_names(expected_count: int) -> list[str | None]:
+	if sys.platform != "win32":return [None] * expected_count
+	class MonitorInfoEx(ctypes.Structure):
+		_fields_ = [("cbSize",wintypes.DWORD),("rcMonitor",wintypes.RECT),("rcWork",wintypes.RECT),("dwFlags",wintypes.DWORD),("szDevice",wintypes.WCHAR * 32),]
+	class DisplayDevice(ctypes.Structure):
+		_fields_ = [("cb",wintypes.DWORD),("DeviceName",wintypes.WCHAR * 32),("DeviceString",wintypes.WCHAR * 128),("StateFlags",wintypes.DWORD),("DeviceID",wintypes.WCHAR * 128),("DeviceKey",wintypes.WCHAR * 128),]
+	user32 = ctypes.windll.user32
+	dxva2 = ctypes.windll.dxva2
+	model_names: list[str | None] = []
+	errors: list[OSError] = []
+	def visit_monitor(hmonitor,_hdc,_rect,_data):
+		info = MonitorInfoEx()
+		info.cbSize = ctypes.sizeof(info)
+		if not user32.GetMonitorInfoW(hmonitor,ctypes.byref(info)):
+			errors.append(ctypes.WinError())
+			return False
+		physical_count = wintypes.DWORD()
+		if not dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR(wintypes.HANDLE(hmonitor),ctypes.byref(physical_count)):
+			errors.append(ctypes.WinError())
+			return False
+		for device_index in range(physical_count.value):
+			device = DisplayDevice()
+			device.cb = ctypes.sizeof(device)
+			if user32.EnumDisplayDevicesW(info.szDevice,device_index,ctypes.byref(device),1):
+				model_names.append(_read_edid_monitor_name(device.DeviceID))
+			else:
+				model_names.append(None)
+		return True
+	callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HANDLE,wintypes.HDC,ctypes.POINTER(wintypes.RECT),wintypes.LPARAM,)
+	callback = callback_type(visit_monitor)
+	if not user32.EnumDisplayMonitors(0,0,callback,0):
+		errors.append(ctypes.WinError())
+	if errors:
+		log.warning("Could not enumerate monitor EDID names: %s",errors[0])
+		return [None] * expected_count
+	if len(model_names) != expected_count:
+		log.warning("Windows monitor enumeration returned %s models for %s monitors",len(model_names),expected_count,)
+		return [None] * expected_count
+	return model_names
+def _monitor_display_name(model: str,description: str,edid_model: str | None) -> str:
+	candidates = (model,description)
+	brand_match = next((match
+			for candidate in candidates
+			if candidate and (match := _MONITOR_BRAND_PATTERN.search(candidate))),None,)
+	if edid_model:
+		if _MONITOR_BRAND_PATTERN.search(edid_model) or brand_match is None:return edid_model
+		return f"{brand_match.group(0)} {edid_model}"
+	if brand_match is not None:
+		brand_candidate = brand_match.string
+		if brand_candidate[brand_match.end() :].strip(" -_"):return brand_candidate
+		other_model = next((candidate
+				for candidate in candidates
+				if candidate
+				and candidate != brand_candidate
+				and candidate.casefold() != "generic pnp monitor"
+				and _MONITOR_BRAND_PATTERN.search(candidate) is None),"",)
+		return f"{brand_candidate} {other_model}".strip()
+	return model or description or "Monitor"
+def cursor_position() -> tuple[int,int]:
+	if sys.platform != "win32":
+		raise OSError("Cursor-to-monitor mapping is currently supported on Windows")
+	point = wintypes.POINT()
+	if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+		raise ctypes.WinError()
+	return point.x,point.y
+def monitor_indices_at_point(monitors: Sequence[MonitorControl],x: int,y: int) -> list[int]:
+	if sys.platform != "win32":
+		raise OSError("Cursor-to-monitor mapping is currently supported on Windows")
+	user32 = ctypes.windll.user32
+	dxva2 = ctypes.windll.dxva2
+	physical_offset = 0
+	selected: list[int] = []
+	errors: list[OSError] = []
+	def visit_monitor(hmonitor,_hdc,rect_pointer,_data):
+		nonlocal physical_offset
+		physical_count = wintypes.DWORD()
+		if not dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR(wintypes.HANDLE(hmonitor),ctypes.byref(physical_count)):
+			errors.append(ctypes.WinError())
+			return False
+		rect = rect_pointer.contents
+		if rect.left <= x < rect.right and rect.top <= y < rect.bottom:
+			selected.extend(range(physical_offset,physical_offset + physical_count.value))
+		physical_offset += physical_count.value
+		return True
+	callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HANDLE,wintypes.HDC,ctypes.POINTER(wintypes.RECT),wintypes.LPARAM,)
+	callback = callback_type(visit_monitor)
+	if not user32.EnumDisplayMonitors(0,0,callback,0):
+		if errors:
+			raise errors[0]
+		raise ctypes.WinError()
+	if errors:
+		raise errors[0]
+	if physical_offset != len(monitors):
+		raise RuntimeError("Windows display enumeration does not match monitorcontrol's monitor list")
+	if not selected:
+		raise RuntimeError("No DDC/CI monitor was found under the cursor")
+	return selected
+def monitor_names(monitors: Sequence[MonitorControl],recoverable_errors: tuple[type[Exception],...] = (OSError,UnicodeError,ValueError,),) -> list[str]:
+	names: list[str] = []
+	edid_models = _windows_edid_model_names(len(monitors))
+	for index,monitor in enumerate(monitors,start=1):
+		model = ""
+		try:
+			with monitor:
+				reported_model = monitor.get_vcp_capabilities().get("model")
+			if isinstance(reported_model,str):
+				model = reported_model.strip()
+		except recoverable_errors as exc:
+			log.warning("Could not read the DDC/CI model name for monitor %s: %s",index,exc,)
+		description = monitor.vcp.description.strip()
+		name = _monitor_display_name(model,description,edid_models[index - 1])
+		names.append(f"{name} · {index}")
+	return names
+def read_monitor_values(monitor: MonitorControl) -> MonitorReading:
+	brightness = None
+	contrast = None
+	brightness_error = ""
+	contrast_error = ""
+	try:
+		with monitor:
+			try:
+				brightness = monitor.get_luminance()
+			except Exception as exc:
+				brightness_error = str(exc)
+				log.exception("Failed to read monitor brightness")
+			try:
+				contrast = monitor.get_contrast()
+			except Exception as exc:
+				contrast_error = str(exc)
+				log.exception("Failed to read monitor contrast")
+	except Exception as exc:
+		brightness_error = brightness_error or str(exc)
+		contrast_error = contrast_error or str(exc)
+		log.exception("Failed to access monitor controls")
+	return MonitorReading(brightness,contrast,brightness_error,contrast_error)
+def set_monitor_value(monitors: Sequence[MonitorControl],index: int,control: DisplayControl,value: int,) -> int:
+	if not 0 <= index < len(monitors):
+		raise IndexError(f"Monitor index out of range: {index}")
+	value = max(0,min(100,int(value)))
+	monitor = monitors[index]
+	with monitor:
+		if control == "brightness":
+			monitor.set_luminance(value)
+		else:
+			monitor.set_contrast(value)
+	return value
+def scale_pair(brightness: int,contrast: int,direction: int,ratio: Fraction | None = None,) -> tuple[int,int]:
+	if direction not in (-1,1):
+		raise ValueError("Direction must be -1 or 1")
+	brightness = max(0,min(100,int(brightness)))
+	contrast = max(0,min(100,int(contrast)))
+	updated_brightness = max(0,min(100,brightness + direction * BRIGHTNESS_STEP_POINTS))
+	if ratio is None and brightness > 0:
+		ratio = Fraction(contrast,brightness)
+	if ratio is None:return updated_brightness,contrast
+	updated_contrast = _ratio_value(ratio,updated_brightness)
+	return updated_brightness,max(0,min(100,updated_contrast))
+def _ratio_value(ratio: Fraction,brightness: int) -> int:return math.floor(ratio * brightness + Fraction(1,2))
+def scale_monitors(monitors: Sequence[MonitorControl],indices: Sequence[int],direction: int,ratios: dict[int,Fraction] | None = None,recoverable_errors: tuple[type[Exception],...] = (),) -> MonitorScaleResult:
+	updated: dict[int,tuple[int,int]] = {}
+	errors: dict[int,str] = {}
+	for index in indices:
+		if not 0 <= index < len(monitors):
+			raise IndexError(f"Monitor index out of range: {index}")
+		monitor = monitors[index]
+		try:
+			with monitor:
+				brightness = max(0,min(100,int(monitor.get_luminance())))
+				contrast = max(0,min(100,int(monitor.get_contrast())))
+				ratio = ratios.get(index) if ratios is not None else None
+				if ratios is not None and ratio is not None:
+					expected_contrast = max(0,min(100,_ratio_value(ratio,brightness)))
+					if expected_contrast != contrast:
+						ratios.pop(index)
+						ratio = None
+				if ratio is None and brightness > 0:
+					ratio = Fraction(contrast,brightness)
+					if ratios is not None:
+						ratios[index] = ratio
+				brightness,contrast = scale_pair(brightness,contrast,direction,ratio)
+				monitor.set_luminance(brightness)
+				monitor.set_contrast(contrast)
+			updated[index] = (brightness,contrast)
+		except recoverable_errors as exc:
+			log.warning("Could not scale monitor %s: %s",index + 1,exc)
+			errors[index] = str(exc)
+	return MonitorScaleResult(updated,errors)
+---
+.\powerdock\plugins\display\plugin.py
+---
+from __future__ import annotations
+import logging
+import queue
+import threading
+import time
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Literal
+from PySide6.QtCore import QEvent,QObject,Qt,QTimer,Signal
+from PySide6.QtWidgets import QHBoxLayout,QLabel,QMenu,QSlider,QVBoxLayout,QWidget
+from ...core.plugin import Plugin,PluginContext
+from ...ui.widgets import NoWheelComboBox,NoWheelSlider,Tile
+from .control import (BRIGHTNESS_STEP_POINTS,DisplayControl,MonitorReading,cursor_position,monitor_indices_at_point,monitor_names,read_monitor_values,scale_monitors,set_monitor_value,)
+log = logging.getLogger(__name__)
+DisplayActionKind = Literal["discover","read","set","scale"]
+HOTKEY_VKS: dict[int,int] = {120: -1,121: 1,}
+CTRL_VKS = {17,162,163}
+ALT_VKS = {18,164,165}
+HOTKEY_COOLDOWN_SEC = 0.08
+@dataclass(frozen=True)
+class DisplayRequest:
+	kind: DisplayActionKind
+	monitor_index: int | None = None
+	control: DisplayControl | None = None
+	value: int | None = None
+class DisplayPlugin(Plugin):
+	id = "display"
+	name = "Display"
+	icon = "monitor"
+	priority = 25
+	_inventory_ready = Signal(object)
+	_monitor_updated = Signal(int,object,object,str,str)
+	_action_finished = Signal(bool,str)
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx)
+		self._actions: queue.Queue[DisplayRequest | None] = queue.Queue()
+		self._scale_ratios: dict[int,Fraction] = {}
+		self._worker = threading.Thread(target=self._run_actions,daemon=True,name="display-control")
+		self._worker.start()
+		self._listener = None
+		self._hotkeys_available = False
+		self._pressed_vks: set[int] = set()
+		self.ctx.window.installEventFilter(self)
+		self._last_hotkey_at = 0.0
+		self._monitor_combo: NoWheelComboBox | None = None
+		self._sliders: dict[DisplayControl,QSlider] = {}
+		self._value_labels: dict[DisplayControl,QLabel] = {}
+		self._slider_timers: dict[DisplayControl,QTimer] = {}
+		self._syncing_controls = False
+		self._inventory_ready.connect(self._apply_inventory)
+		self._monitor_updated.connect(self._apply_monitor_state)
+		self._action_finished.connect(self._show_action_result)
+		try:
+			from pynput import keyboard
+			self._listener = keyboard.Listener(on_press=self._on_press,on_release=self._on_release,)
+			self._listener.start()
+			self._hotkeys_available = True
+		except Exception:
+			log.exception("Failed to start display-control hotkeys")
+		self._queue_action(DisplayRequest("discover"))
+	@staticmethod
+	def _extract_vk(key: object) -> int | None:
+		vk = getattr(key,"vk",None)
+		if vk is None:
+			vk = getattr(getattr(key,"value",None),"vk",None)
+		return vk if isinstance(vk,int) else None
+	def _on_press(self,key: object) -> None:
+		vk = self._extract_vk(key)
+		if vk is None:return
+		self._pressed_vks.add(vk)
+		direction = HOTKEY_VKS.get(vk)
+		if direction is None:return
+		if (self._pressed_vks & CTRL_VKS) and (self._pressed_vks & ALT_VKS):
+			now = time.monotonic()
+			if now - self._last_hotkey_at >= HOTKEY_COOLDOWN_SEC:
+				self._last_hotkey_at = now
+				self._queue_action(DisplayRequest("scale",value=direction))
+	def _on_release(self,key: object) -> None:
+		vk = self._extract_vk(key)
+		if vk is not None:
+			self._pressed_vks.discard(vk)
+	def create_tile(self) -> Tile:
+		tile = Tile(self.icon)
+		tile.title("Display control")
+		tile.subtitle(f"Ctrl+Alt+F9/F10: brightness ±{BRIGHTNESS_STEP_POINTS} points;"
+			"contrast follows its ratio"
+			if self._hotkeys_available
+			else "Hotkeys unavailable · install pynput")
+		tile.setToolTip("Choose a monitor for manual slider control. The linked hotkeys affect "
+			"the monitor under the cursor.")
+		controls = QWidget()
+		layout = QVBoxLayout(controls)
+		layout.setContentsMargins(0,0,0,0)
+		layout.setSpacing(2)
+		monitor_row = QHBoxLayout()
+		monitor_row.setContentsMargins(0,0,0,0)
+		monitor_row.setSpacing(6)
+		monitor_label = QLabel("Monitor")
+		monitor_label.setObjectName("TileSubtitle")
+		self._monitor_combo = NoWheelComboBox()
+		self._monitor_combo.setMinimumContentsLength(12)
+		self._monitor_combo.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+		self._monitor_combo.setMaximumWidth(300)
+		self._monitor_combo.setEnabled(False)
+		self._monitor_combo.setAccessibleName("Monitor for manual display controls")
+		self._monitor_combo.currentIndexChanged.connect(self._on_monitor_changed)
+		monitor_row.addWidget(monitor_label)
+		monitor_row.addWidget(self._monitor_combo,1)
+		layout.addLayout(monitor_row)
+		self._add_slider_row(layout,"brightness","Brightness")
+		self._add_slider_row(layout,"contrast","Contrast")
+		tile.add_detail_widget(controls)
+		tile.action("refresh","Refresh monitor values",self._refresh_selected)
+		self._tile = tile
+		return tile
+	def header_text(self) -> tuple[str,str]:return ("Display","muted")
+	def menu(self) -> QMenu | None:
+		menu = QMenu()
+		menu.addAction("Refresh monitor values",self._refresh_selected)
+		menu.addSeparator()
+		menu.addAction("Lower brightness + contrast  ·  Ctrl+Alt+F9",lambda: self._queue_action(DisplayRequest("scale",value=-1)),)
+		menu.addAction("Raise brightness + contrast  ·  Ctrl+Alt+F10",lambda: self._queue_action(DisplayRequest("scale",value=1)),)
+		return menu
+	def dispose(self) -> None:
+		if self._listener is not None:
+			self._listener.stop()
+		self.ctx.window.removeEventFilter(self)
+		self._pressed_vks.clear()
+		self._actions.put(None)
+	def eventFilter(self,watched: QObject,event: QEvent) -> bool:
+		if (watched is self.ctx.window
+			and event.type() == QEvent.Type.WindowDeactivate):
+			self._pressed_vks.clear()
+		return super().eventFilter(watched,event)
+	def _add_slider_row(self,layout: QVBoxLayout,control: DisplayControl,label: str) -> None:
+		row = QHBoxLayout()
+		row.setContentsMargins(0,0,0,0)
+		row.setSpacing(5)
+		name = QLabel(label)
+		name.setObjectName("TileSubtitle")
+		name.setFixedWidth(66)
+		slider = NoWheelSlider(Qt.Orientation.Horizontal)
+		slider.setRange(0,100)
+		slider.setPageStep(5)
+		slider.setSingleStep(1)
+		slider.setEnabled(False)
+		slider.setAccessibleName(f"Monitor {label.lower()}")
+		value_label = QLabel("--")
+		value_label.setObjectName("TileSubtitle")
+		value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+		value_label.setFixedWidth(28)
+		slider.valueChanged.connect(lambda value,target=control: self._on_slider_changed(target,value))
+		slider.sliderReleased.connect(lambda target=control: self._commit_slider(target))
+		row.addWidget(name)
+		row.addWidget(slider,1)
+		row.addWidget(value_label)
+		layout.addLayout(row)
+		timer = QTimer(self)
+		timer.setSingleShot(True)
+		timer.setInterval(180)
+		timer.timeout.connect(lambda target=control: self._commit_slider(target))
+		self._sliders[control] = slider
+		self._value_labels[control] = value_label
+		self._slider_timers[control] = timer
+	def _queue_action(self,action: DisplayRequest) -> None:
+		self._actions.put(action)
+	def _run_actions(self) -> None:
+		while True:
+			action = self._actions.get()
+			if action is None:return
+			try:
+				from monitorcontrol import VCPError,get_monitors
+				monitors = get_monitors()
+				if not monitors:
+					raise RuntimeError("No DDC/CI monitors were found")
+				if action.kind == "discover":
+					self._inventory_ready.emit(monitor_names(monitors,(VCPError,OSError,UnicodeError,ValueError),))
+					continue
+				if action.kind == "read":
+					index = self._require_index(action)
+					self._emit_monitor_reading(index,read_monitor_values(monitors[index]))
+					continue
+				if action.kind == "set":
+					index,control,value = self._require_set(action)
+					actual_value = set_monitor_value(monitors,index,control,value)
+					self._emit_monitor_reading(index,read_monitor_values(monitors[index]))
+					self._action_finished.emit(True,f"{control.title()} set to {actual_value}")
+					continue
+				if action.value not in (-1,1):
+					raise ValueError("Linked adjustment direction must be -1 or 1")
+				indices = monitor_indices_at_point(monitors,*cursor_position())
+				result = scale_monitors(monitors,indices,action.value,self._scale_ratios,recoverable_errors=(VCPError,),)
+				for index,(brightness,contrast) in result.updated.items():
+					self._monitor_updated.emit(index,brightness,contrast,"","")
+				if result.errors:
+					errors = ";".join(f"monitor {index + 1}: {error}"
+						for index,error in result.errors.items())
+					self._action_finished.emit(False,f"Display adjustment incomplete: {errors}")
+					continue
+				direction = "raised" if action.value > 0 else "lowered"
+				self._action_finished.emit(True,f"Brightness {direction} by {BRIGHTNESS_STEP_POINTS} points;"
+					"contrast follows its ratio",)
+			except Exception as exc:
+				log.exception("Display control action %s failed",action.kind)
+				self._action_finished.emit(False,f"Display control failed: {exc}")
+	@staticmethod
+	def _require_index(action: DisplayRequest) -> int:
+		if action.monitor_index is None:
+			raise RuntimeError("Monitor index is missing")
+		return action.monitor_index
+	@staticmethod
+	def _require_set(action: DisplayRequest) -> tuple[int,DisplayControl,int]:
+		if (action.monitor_index is None
+			or action.control is None
+			or action.value is None):
+			raise RuntimeError("Manual slider action is incomplete")
+		return action.monitor_index,action.control,action.value
+	def _emit_monitor_reading(self,index: int,reading: MonitorReading) -> None:
+		self._monitor_updated.emit(index,reading.brightness,reading.contrast,reading.brightness_error,reading.contrast_error,)
+	def _apply_inventory(self,names: list[str]) -> None:
+		combo = self._monitor_combo
+		if combo is None:return
+		combo.blockSignals(True)
+		combo.clear()
+		for index,name in enumerate(names):
+			combo.addItem(name,index)
+		combo.blockSignals(False)
+		combo.setEnabled(bool(names))
+		if names:
+			self._refresh_selected()
+		elif self._tile is not None:
+			self._tile.subtitle("No DDC/CI monitors were found")
+			self._tile.set_status("muted")
+	def _on_monitor_changed(self,_index: int) -> None:
+		for timer in self._slider_timers.values():
+			timer.stop()
+		for slider in self._sliders.values():
+			slider.setEnabled(False)
+		self._refresh_selected()
+	def _refresh_selected(self) -> None:
+		if self._monitor_combo is None:return
+		index = self._monitor_combo.currentData()
+		if isinstance(index,int):
+			self._queue_action(DisplayRequest("read",monitor_index=index))
+	def _on_slider_changed(self,control: DisplayControl,value: int) -> None:
+		self._value_labels[control].setText(str(value))
+		if not self._syncing_controls:
+			self._slider_timers[control].start()
+	def _commit_slider(self,control: DisplayControl) -> None:
+		self._slider_timers[control].stop()
+		if self._syncing_controls or self._monitor_combo is None:return
+		index = self._monitor_combo.currentData()
+		if isinstance(index,int):
+			self._queue_action(DisplayRequest("set",monitor_index=index,control=control,value=self._sliders[control].value(),))
+	def _apply_monitor_state(self,index: int,brightness: int | None,contrast: int | None,brightness_error: str,contrast_error: str,) -> None:
+		if self._monitor_combo is None or self._monitor_combo.currentData() != index:return
+		self._syncing_controls = True
+		try:
+			controls: tuple[tuple[DisplayControl,int | None,str],...] = (("brightness",brightness,brightness_error),("contrast",contrast,contrast_error),)
+			for control,value,error in controls:
+				slider = self._sliders[control]
+				label = self._value_labels[control]
+				slider.setEnabled(value is not None)
+				slider.setToolTip(error or f"Set {control}")
+				label.setText("--" if value is None else str(value))
+				if value is not None:
+					slider.setValue(value)
+		finally:
+			self._syncing_controls = False
+		if self._tile is not None:
+			errors = [f"{name}: {error}"
+				for name,error in (("brightness",brightness_error),("contrast",contrast_error),)
+				if error]
+			self._tile.subtitle(" · ".join(errors)
+				if errors
+				else f"{self._monitor_combo.currentText()}")
+	def _show_action_result(self,success: bool,message: str) -> None:
+		if self._tile is None:return
+		self._tile.subtitle(message)
+		self._tile.set_status("success" if success else "danger")
+PLUGIN = DisplayPlugin
+---
+.\powerdock\plugins\gpu\__init__.py
+---
+from .plugin import GpuPlugin
+PLUGIN = GpuPlugin
+---
+.\powerdock\plugins\gpu\monitor.py
+---
+from __future__ import annotations
+class GpuMonitor:
+	"""Thin NVML wrapper. Safe to construct even if no NVIDIA GPU is present."""
+	def __init__(self):
+		self._available = False
+		self._count = 0
+		try:
+			import pynvml
+			pynvml.nvmlInit()
+			self._pynvml = pynvml
+			self._count = pynvml.nvmlDeviceGetCount()
+			self._available = self._count > 0
+		except Exception:
+			self._pynvml = None
+	@property
+	def available(self) -> bool:return self._available
+	def snapshot(self) -> list[dict]:
+		if not self._available or self._pynvml is None:return []
+		p = self._pynvml
+		out = []
+		for i in range(self._count):
+			h = p.nvmlDeviceGetHandleByIndex(i)
+			mem = p.nvmlDeviceGetMemoryInfo(h)
+			util = p.nvmlDeviceGetUtilizationRates(h)
+			try:
+				temperature_c = p.nvmlDeviceGetTemperature(h,p.NVML_TEMPERATURE_GPU)
+			except p.NVMLError as exc:
+				if exc.args != (p.NVML_ERROR_NOT_SUPPORTED,):
+					raise
+				temperature_c = None
+			out.append({"index": i,"name": p.nvmlDeviceGetName(h),"vram_used_mb": int(mem.used) // (1024 ** 2),"vram_total_mb": int(mem.total) // (1024 ** 2),"gpu_percent": int(util.gpu),"temperature_c": temperature_c,})
+		return out
+	def merged(self,snaps: list[dict] | None = None) -> dict | None:
+		if snaps is None:
+			snaps = self.snapshot()
+		if not snaps:return None
+		temperatures = [s["temperature_c"] for s in snaps if s["temperature_c"] is not None]
+		return {"vram_used_mb": sum(s["vram_used_mb"] for s in snaps),"vram_total_mb": sum(s["vram_total_mb"] for s in snaps),"gpu_percent": sum(s["gpu_percent"] for s in snaps) // len(snaps),"temperature_c": max(temperatures) if temperatures else None,}
+---
+.\powerdock\plugins\gpu\plugin.py
+---
+from __future__ import annotations
+from collections import deque
+from PySide6.QtCore import QPointF,QRect,QSize,Qt,QTimer
+from PySide6.QtGui import QColor,QPainter,QPainterPath,QPen
+from PySide6.QtWidgets import QMenu,QWidget
+from ...core.plugin import Plugin,PluginContext
+from ...ui.theme import Colors
+from ...ui.widgets import Tile
+from .monitor import GpuMonitor
+_FIGURE_SPACE = "\u2007"
+class GpuHistory(QWidget):
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__(parent)
+		self._gpu: list[int] = []
+		self._vram: list[float] = []
+		self.setFixedHeight(56)
+		self.setAccessibleName("GPU and VRAM usage history")
+		self.setToolTip("GPU utilization and VRAM usage over approximately one minute")
+	def sizeHint(self) -> QSize:return QSize(200,56)
+	def set_samples(self,gpu: list[int],vram: list[float]) -> None:
+		self._gpu = gpu
+		self._vram = vram
+		self.update()
+	def paintEvent(self,event) -> None:
+		painter = QPainter(self)
+		painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+		plot = self.rect().adjusted(2,14,-3,-3)
+		painter.setPen(QColor(Colors.ACCENT))
+		painter.drawText(2,11,"GPU")
+		painter.setPen(QColor(Colors.WARNING))
+		painter.drawText(38,11,"VRAM")
+		painter.setPen(QPen(QColor(255,255,255,28),1))
+		for level in (0.33,0.66):
+			y = plot.bottom() - plot.height() * level
+			painter.drawLine(QPointF(plot.left(),y),QPointF(plot.right(),y))
+		self._draw_series(painter,plot,self._gpu,Colors.ACCENT)
+		self._draw_series(painter,plot,self._vram,Colors.WARNING)
+	@staticmethod
+	def _draw_series(painter: QPainter,plot: QRect,values: list[int] | list[float],color: str,) -> None:
+		if not values:return
+		max_pts = 60
+		n = len(values)
+		start_idx = max(0,max_pts - n)
+		path = QPainterPath()
+		pts: list[QPointF] = []
+		for index,value in enumerate(values):
+			x = plot.left() + plot.width() * (start_idx + index) / max(1,max_pts - 1)
+			y = plot.bottom() - plot.height() * max(0.0,min(100.0,float(value))) / 100.0
+			pt = QPointF(x,y)
+			pts.append(pt)
+			if index == 0:
+				path.moveTo(pt)
+			else:
+				path.lineTo(pt)
+		if len(pts) == 1:
+			painter.setPen(Qt.PenStyle.NoPen)
+			painter.setBrush(QColor(color))
+			painter.drawEllipse(pts[0],2.5,2.5)
+			return
+		painter.setPen(QPen(QColor(color),1.8))
+		painter.setBrush(Qt.BrushStyle.NoBrush)
+		painter.drawPath(path)
+		painter.setPen(Qt.PenStyle.NoPen)
+		painter.setBrush(QColor(color))
+		painter.drawEllipse(pts[-1],2.5,2.5)
+class GpuPlugin(Plugin):
+	id = "gpu"
+	name = "GPU"
+	icon = "gpu"
+	priority = 10
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx)
+		self._monitor = GpuMonitor()
+		self._last_snap: dict | None = None
+		self._mode = ctx.config.get("mode",default="merged")
+		self._history: deque[tuple[int,float]] = deque(maxlen=30)
+		self._chart: GpuHistory | None = None
+		self._timer = QTimer(self)
+		self._timer.timeout.connect(self._refresh)
+		self._timer.start(2000)
+	def create_tile(self) -> Tile:
+		tile = Tile(self.icon)
+		tile.title("GPU").subtitle("Loading...")
+		tile.action("refresh","Cycle display mode",self._cycle_mode)
+		self._chart = GpuHistory()
+		tile.add_detail_widget(self._chart)
+		self._tile = tile
+		self._refresh()
+		return tile
+	def header_text(self) -> tuple[str,str]:
+		snap = self._last_snap
+		if snap is None:return ("GPU -","muted")
+		pct = snap["gpu_percent"]
+		vram_used = snap["vram_used_mb"] / 1024.0
+		vram_total = snap["vram_total_mb"] / 1024.0
+		pct_text = str(pct).rjust(3,_FIGURE_SPACE)
+		vram_used_text = f"{vram_used:.1f}".rjust(5,_FIGURE_SPACE)
+		vram_total_text = f"{vram_total:.0f}".rjust(4,_FIGURE_SPACE)
+		color = "success" if pct < 40 else "warning" if pct < 75 else "danger"
+		return (f"GPU {pct_text}% · {vram_used_text}/{vram_total_text}G",color)
+	def header_gpu_temperature(self) -> str | None:
+		temperature = (None if self._last_snap is None else self._last_snap["temperature_c"])
+		return None if temperature is None else f"GPU {temperature}°C"
+	def primary_action(self) -> None:
+		self._cycle_mode()
+	def menu(self) -> QMenu | None:
+		m = QMenu()
+		m.addAction("Cycle display mode",self._cycle_mode)
+		m.addAction("Refresh now",self._refresh)
+		return m
+	def dispose(self) -> None:
+		self._timer.stop()
+	def _refresh(self) -> None:
+		if self._tile is None:return
+		if not self._monitor.available:
+			self._last_snap = None
+			self._tile.title("No NVIDIA GPU").subtitle("NVML unavailable")
+			self._tile.set_status("muted")
+			self.header_changed.emit()
+			return
+		snaps = self._monitor.snapshot()
+		if not snaps:
+			self._last_snap = None
+			self._tile.title("No devices").subtitle("")
+			self._tile.set_status("muted")
+			self.header_changed.emit()
+			return
+		self._last_snap = self._monitor.merged(snaps)
+		if self._mode == "merged":
+			used_mb = sum(s["vram_used_mb"] for s in snaps)
+			total_mb = sum(s["vram_total_mb"] for s in snaps)
+			gpu_percent = sum(s["gpu_percent"] for s in snaps) // len(snaps)
+			label = f"{len(snaps)} GPUs"
+		else:
+			idx = (self._mode
+				if isinstance(self._mode,int) and self._mode < len(snaps)
+				else 0)
+			snap = snaps[idx]
+			used_mb = snap["vram_used_mb"]
+			total_mb = snap["vram_total_mb"]
+			gpu_percent = snap["gpu_percent"]
+			label = snap["name"]
+		self._tile.title(f"{label} · GPU {gpu_percent}%")
+		self._tile.subtitle(f"VRAM {used_mb / 1024:.1f}/{total_mb / 1024:.1f} GB")
+		vram_percent = used_mb * 100 / total_mb if total_mb else 0.0
+		self._history.append((gpu_percent,vram_percent))
+		if self._chart is not None:
+			self._chart.set_samples([sample[0] for sample in self._history],[sample[1] for sample in self._history],)
+		status = ("success" if gpu_percent < 40
+			else "warning" if gpu_percent < 75
+			else "danger")
+		self._tile.set_status(status)
+		self.header_changed.emit()
+	def _cycle_mode(self) -> None:
+		if not self._monitor.available:return
+		snaps = self._monitor.snapshot()
+		if not snaps:return
+		modes: list = ["merged",*range(len(snaps))]
+		try:
+			i = modes.index(self._mode)
+		except ValueError:
+			i = 0
+		self._mode = modes[(i + 1) % len(modes)]
+		self.ctx.config.set("mode",self._mode)
+		self._refresh()
+---
+.\powerdock\plugins\obs\__init__.py
+---
+from .plugin import ObsPlugin
+PLUGIN = ObsPlugin
+---
+.\powerdock\plugins\obs\controller.py
+---
+from __future__ import annotations
+import asyncio
+import threading
+class AsyncRunner:
+	def __init__(self) -> None:
+		self._loop = asyncio.new_event_loop()
+		self._thread = threading.Thread(target=self._run,daemon=True,name="obs-async",)
+		self._thread.start()
+	def _run(self) -> None:
+		asyncio.set_event_loop(self._loop)
+		self._loop.run_forever()
+	def _stop(self) -> None:
+		tasks = asyncio.all_tasks(self._loop)
+		if not tasks:
+			self._loop.stop()
+			return
+		for task in tasks:
+			task.cancel()
+		async def _wait_for_tasks() -> None:
+			await asyncio.gather(*tasks,return_exceptions=True)
+			self._loop.stop()
+		self._loop.create_task(_wait_for_tasks())
+	def submit(self,coro):return asyncio.run_coroutine_threadsafe(coro,self._loop)
+	def close(self) -> None:
+		self._loop.call_soon_threadsafe(self._stop)
+		self._thread.join(timeout=2)
+		if self._thread.is_alive():
+			raise RuntimeError("OBS event loop did not stop within 2 seconds")
+		self._loop.close()
+class ObsController:
+	def __init__(self,host: str,port: int,password: str):
+		self.host = host
+		self.port = port
+		self.password = password
+		self._ws = None
+	def update_connection_settings(self,host: str,port: int,password: str) -> None:
+		self.host = host
+		self.port = port
+		self.password = password
+		self._ws = None
+	@property
+	def connected(self) -> bool:return self._ws is not None and self._ws.is_identified()
+	async def ensure_connected(self) -> None:
+		if self.connected:return
+		import simpleobsws
+		ws = simpleobsws.WebSocketClient(url=f"ws://{self.host}:{self.port}",password=self.password or "",)
+		await ws.connect()
+		await ws.wait_until_identified()
+		self._ws = ws
+	async def get_state(self) -> dict:
+		try:
+			await self.ensure_connected()
+		except Exception as e:
+			self._ws = None
+			return {"connected": False,"error": str(e)}
+		try:
+			import simpleobsws
+			rec = await self._ws.call(simpleobsws.Request("GetRecordStatus"))
+			stream = await self._ws.call(simpleobsws.Request("GetStreamStatus"))
+			scene = await self._ws.call(simpleobsws.Request("GetCurrentProgramScene"))
+			return {"connected": True,"recording": bool(rec.responseData.get("outputActive",False)),"paused": bool(rec.responseData.get("outputPaused",False)),"streaming": bool(stream.responseData.get("outputActive",False)),"scene": scene.responseData.get("currentProgramSceneName","") or "",}
+		except Exception as e:
+			self._ws = None
+			return {"connected": False,"error": str(e)}
+	async def toggle_record(self) -> None:
+		import simpleobsws
+		await self.ensure_connected()
+		rec = await self._ws.call(simpleobsws.Request("GetRecordStatus"))
+		active = bool(rec.responseData.get("outputActive",False))
+		await self._ws.call(simpleobsws.Request("StopRecord" if active else "StartRecord"))
+	async def toggle_record_pause(self) -> None:
+		import simpleobsws
+		await self.ensure_connected()
+		await self._ws.call(simpleobsws.Request("ToggleRecordPause"))
+	async def toggle_stream(self) -> None:
+		import simpleobsws
+		await self.ensure_connected()
+		st = await self._ws.call(simpleobsws.Request("GetStreamStatus"))
+		active = bool(st.responseData.get("outputActive",False))
+		await self._ws.call(simpleobsws.Request("StopStream" if active else "StartStream"))
+	@staticmethod
+	def launch_obs() -> tuple[bool,str]:
+		import os
+		import subprocess
+		from pathlib import Path
+		candidates = [Path(os.environ.get("ProgramFiles",r"C:\Program Files")) / "obs-studio" / "bin" / "64bit" / "obs64.exe",Path(os.environ.get("ProgramFiles(x86)",r"C:\Program Files (x86)")) / "obs-studio" / "bin" / "64bit" / "obs64.exe",Path(os.environ.get("LOCALAPPDATA","")) / "Programs" / "obs-studio" / "bin" / "64bit" / "obs64.exe",]
+		for exe in candidates:
+			if exe.is_file():
+				try:
+					subprocess.Popen([str(exe)],cwd=str(exe.parent))
+					return True,"Launching OBS..."
+				except Exception as exc:return False,f"Launch failed: {exc}"
+		return False,"obs64.exe not found"
+---
+.\powerdock\plugins\obs\plugin.py
+---
+from __future__ import annotations
+import logging
+from PySide6.QtCore import QTimer,Qt,Signal
+from PySide6.QtWidgets import (QDialog,QDialogButtonBox,QFormLayout,QHBoxLayout,QLineEdit,QMenu,QPushButton,QSpinBox,QWidget,)
+from ...core.plugin import Plugin,PluginContext
+from ...ui.widgets import Tile
+from .controller import AsyncRunner,ObsController
+log = logging.getLogger(__name__)
+class ObsPlugin(Plugin):
+	id = "obs"
+	name = "OBS"
+	icon = "broadcast"
+	priority = 20
+	_state_ready = Signal(dict)
+	_action_finished = Signal(bool,str)
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx)
+		self._runner = AsyncRunner()
+		self._controller = ObsController(host=ctx.config.get("host",default="127.0.0.1"),port=ctx.config.get("port",default=4455),password=ctx.config.get("password",default=""),)
+		self._state: dict = {"connected": False}
+		self._notice = ""
+		self._state_ready.connect(self._apply_state)
+		self._action_finished.connect(self._show_action_result)
+		self._timer = QTimer(self)
+		self._timer.timeout.connect(self._poll)
+		self._timer.start(2000)
+		self._notice_timer = QTimer(self)
+		self._notice_timer.setSingleShot(True)
+		self._notice_timer.timeout.connect(self._clear_notice)
+		self._poll()
+	def create_tile(self) -> Tile:
+		tile = Tile(self.icon)
+		tile.title("OBS").subtitle("Connecting...")
+		tile.action("key","Set WebSocket password",self._set_password)
+		tile.action("power","Launch OBS",self._launch_obs)
+		controls = QWidget()
+		row = QHBoxLayout(controls)
+		row.setContentsMargins(0,2,0,0)
+		row.setSpacing(6)
+		self._rec_btn = QPushButton("Start Rec")
+		self._pause_btn = QPushButton("Pause")
+		self._stream_btn = QPushButton("Start Stream")
+		for btn in (self._rec_btn,self._pause_btn,self._stream_btn):
+			btn.setObjectName("ActionButton")
+			btn.setFixedHeight(24)
+			btn.setStyleSheet("padding: 0 10px;font-size: 11px;")
+			btn.setCursor(Qt.CursorShape.PointingHandCursor)
+		self._rec_btn.clicked.connect(self._toggle_record)
+		self._pause_btn.clicked.connect(self._toggle_record_pause)
+		self._stream_btn.clicked.connect(self._toggle_stream)
+		self._pause_btn.setEnabled(False)
+		row.addWidget(self._rec_btn,1)
+		row.addWidget(self._pause_btn,1)
+		row.addWidget(self._stream_btn,1)
+		tile.add_detail_widget(controls)
+		self._tile = tile
+		return tile
+	def header_text(self) -> tuple[str,str]:
+		if not self._state.get("connected"):return ("OBS off","muted")
+		if self._state.get("recording") and self._state.get("streaming"):return ("LIVE","danger")
+		if self._state.get("recording"):return ("REC","danger")
+		if self._state.get("streaming"):return ("LIVE","danger")
+		return ("OBS","success")
+	def primary_action(self) -> None:
+		self._toggle_record()
+	def menu(self) -> QMenu | None:
+		m = QMenu()
+		if not self._state.get("connected"):
+			m.addAction("Launch OBS",self._launch_obs)
+		m.addAction("Set Password...",self._set_password)
+		m.addAction("Reconnect",self._poll)
+		return m
+	def dispose(self) -> None:
+		self._timer.stop()
+		self._runner.close()
+	def _poll(self) -> None:
+		async def _fetch():
+			state = await self._controller.get_state()
+			self._state_ready.emit(state)
+		self._runner.submit(_fetch())
+	def _apply_state(self,state: dict) -> None:
+		self._state = state
+		if self._tile is None:return
+		if not state.get("connected"):
+			self._tile.title("OBS offline")
+			raw_err = str(state.get("error") or "")
+			if not raw_err or "1225" in raw_err or "refused" in raw_err.lower() or "connect call failed" in raw_err.lower():
+				subtitle = "OBS not running · WebSocket :4455"
+			elif "auth" in raw_err.lower() or "password" in raw_err.lower():
+				subtitle = "Authentication failed · Click key to set password"
+			else:
+				log.debug("OBS connection error: %s",raw_err)
+				subtitle = "Connection failed · Check OBS WebSocket"
+			self._tile.set_status("muted")
+			self._rec_btn.setText("Start Rec")
+			self._pause_btn.setText("Pause")
+			self._pause_btn.setEnabled(False)
+			self._stream_btn.setText("Start Stream")
+		else:
+			recording = bool(state.get("recording"))
+			paused = bool(state.get("paused"))
+			streaming = bool(state.get("streaming"))
+			bits: list[str] = []
+			if recording:
+				bits.append("REC (PAUSED)" if paused else "REC")
+			if streaming:
+				bits.append("LIVE")
+			scene = state.get("scene") or ""
+			if scene:
+				bits.append(scene)
+			subtitle = "  ·  ".join(bits) if bits else "Idle"
+			self._tile.title("OBS connected")
+			self._tile.set_status("danger"
+				if recording or streaming
+				else "success")
+			self._rec_btn.setText("Stop Rec" if recording else "Start Rec")
+			self._pause_btn.setText("Resume" if paused else "Pause")
+			self._pause_btn.setEnabled(recording)
+			self._stream_btn.setText("Stop Stream" if streaming else "Start Stream")
+		if self._notice:
+			subtitle = f"{subtitle}  ·  {self._notice}"
+		self._tile.subtitle(subtitle)
+		self.header_changed.emit()
+	def _set_password(self) -> None:
+		dlg = QDialog(self._tile.window() if self._tile is not None else None)
+		dlg.setWindowTitle("OBS WebSocket Settings")
+		dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+		dlg.setMinimumWidth(300)
+		layout = QFormLayout(dlg)
+		host_edit = QLineEdit(self._controller.host or "127.0.0.1")
+		port_spin = QSpinBox()
+		port_spin.setRange(1,65535)
+		port_spin.setValue(int(self._controller.port or 4455))
+		pwd_edit = QLineEdit(self._controller.password)
+		pwd_edit.setEchoMode(QLineEdit.EchoMode.Password)
+		layout.addRow("Host:",host_edit)
+		layout.addRow("Port:",port_spin)
+		layout.addRow("Password:",pwd_edit)
+		buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+		buttons.accepted.connect(dlg.accept)
+		buttons.rejected.connect(dlg.reject)
+		layout.addRow(buttons)
+		if self._tile is not None:
+			screen = self._tile.screen()
+			if screen is not None:
+				dlg.adjustSize()
+				center = screen.availableGeometry().center()
+				dlg.move(center.x() - dlg.width() // 2,center.y() - dlg.height() // 2)
+		if dlg.exec() != QDialog.DialogCode.Accepted:return
+		host = host_edit.text().strip() or "127.0.0.1"
+		port = port_spin.value()
+		pwd = pwd_edit.text()
+		self._controller.update_connection_settings(host,port,pwd)
+		self.ctx.config.set("host",value=host)
+		self.ctx.config.set("port",value=port)
+		self.ctx.config.set("password",value=pwd)
+		self._poll()
+	def _launch_obs(self) -> None:
+		ok,msg = self._controller.launch_obs()
+		self._show_action_result(ok,msg)
+	def _toggle_record(self) -> None:
+		if not self._state.get("connected"):
+			self._show_action_result(False,"OBS is not running")
+			return
+		self._submit_action(self._controller.toggle_record(),"Record")
+	def _toggle_record_pause(self) -> None:
+		if not self._state.get("connected"):
+			self._show_action_result(False,"OBS is not running")
+			return
+		self._submit_action(self._controller.toggle_record_pause(),"Record pause")
+	def _toggle_stream(self) -> None:
+		if not self._state.get("connected"):
+			self._show_action_result(False,"OBS is not running")
+			return
+		self._submit_action(self._controller.toggle_stream(),"Stream")
+	def _submit_action(self,coroutine,label: str) -> None:
+		future = self._runner.submit(coroutine)
+		def _finished(result) -> None:
+			try:
+				result.result()
+			except Exception as exc:
+				self._action_finished.emit(False,f"{label} failed: {exc}")
+			else:
+				self._action_finished.emit(True,f"{label} command sent")
+		future.add_done_callback(_finished)
+	def _show_action_result(self,_success: bool,message: str) -> None:
+		self._notice = message
+		self._notice_timer.start(7000)
+		self._apply_state(self._state)
+		self._poll()
+	def _clear_notice(self) -> None:
+		self._notice = ""
+		self._apply_state(self._state)
+---
+.\powerdock\plugins\system\__init__.py
+---
+from .plugin import SystemPlugin
+PLUGIN = SystemPlugin
+---
+.\powerdock\plugins\system\monitor.py
+---
+from __future__ import annotations
+import math
+import time
+class SystemMonitor:
+	"""Thin psutil wrapper for CPU,RAM,and network throughput."""
+	_NET_SMOOTHING_SECONDS = 3.0
+	def __init__(self):
+		self._available = False
+		self._psutil = None
+		self._prev_net = None
+		self._prev_time = 0.0
+		self._net_down_bps = 0.0
+		self._net_up_bps = 0.0
+		try:
+			import psutil
+			self._psutil = psutil
+			psutil.cpu_percent(interval=None)
+			self._prev_net = psutil.net_io_counters()
+			self._prev_time = time.monotonic()
+			self._available = True
+		except Exception:
+			self._psutil = None
+	@property
+	def available(self) -> bool:return self._available
+	def snapshot(self) -> dict | None:
+		if not self._available or self._psutil is None:return None
+		p = self._psutil
+		cpu_percent = int(round(p.cpu_percent(interval=None)))
+		mem = p.virtual_memory()
+		now = time.monotonic()
+		net = p.net_io_counters()
+		down_bps = 0.0
+		up_bps = 0.0
+		if self._prev_net is not None and net is not None:
+			dt = max(0.1,now - self._prev_time)
+			raw_down_bps = max(0.0,(net.bytes_recv - self._prev_net.bytes_recv) / dt)
+			raw_up_bps = max(0.0,(net.bytes_sent - self._prev_net.bytes_sent) / dt)
+			smoothing = 1.0 - math.exp(-dt / self._NET_SMOOTHING_SECONDS)
+			self._net_down_bps += smoothing * (raw_down_bps - self._net_down_bps)
+			self._net_up_bps += smoothing * (raw_up_bps - self._net_up_bps)
+		self._prev_net = net
+		self._prev_time = now
+		return {"cpu_percent": cpu_percent,"ram_used_gb": mem.used / (1024 ** 3),"ram_total_gb": mem.total / (1024 ** 3),"ram_percent": float(mem.percent),"net_down_bps": self._net_down_bps,"net_up_bps": self._net_up_bps,}
+---
+.\powerdock\plugins\system\plugin.py
+---
+from __future__ import annotations
+from collections import deque
+from PySide6.QtCore import QPointF,QRect,QSize,Qt,QTimer
+from PySide6.QtGui import QColor,QPainter,QPainterPath,QPen
+from PySide6.QtWidgets import QHBoxLayout,QLabel,QMenu,QWidget
+from ...core.plugin import Plugin,PluginContext
+from ...ui.icons import get_icon
+from ...ui.theme import Colors
+from ...ui.widgets import Tile
+from .monitor import SystemMonitor
+_FIGURE_SPACE = "\u2007"
+def _format_rate(bps: float) -> str:
+	if bps < 1024:return f"{bps:.0f} B/s"
+	kbps = bps / 1024.0
+	if kbps < 1024:return f"{kbps:.0f} KB/s"
+	mbps = kbps / 1024.0
+	return f"{mbps:.1f} MB/s"
+class NetworkRates(QWidget):
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__(parent)
+		self.setAccessibleName("Network download and upload rates")
+		layout = QHBoxLayout(self)
+		layout.setContentsMargins(0,0,0,0)
+		layout.setSpacing(12)
+		self._down_label = self._add_rate(layout,"download","Download")
+		self._up_label = self._add_rate(layout,"upload","Upload")
+	def _add_rate(self,layout: QHBoxLayout,icon: str,label: str) -> QLabel:
+		group = QWidget(self)
+		group_layout = QHBoxLayout(group)
+		group_layout.setContentsMargins(0,0,0,0)
+		group_layout.setSpacing(4)
+		icon_label = QLabel(group)
+		icon_label.setPixmap(get_icon(icon,Colors.SUCCESS if icon == "download" else Colors.ACCENT,13)
+			.pixmap(13,13))
+		icon_label.setFixedSize(13,13)
+		icon_label.setAccessibleName(label)
+		rate_label = QLabel("0 B/s",group)
+		rate_label.setObjectName("TileSubtitle")
+		rate_label.setToolTip(f"{label} rate")
+		group_layout.addWidget(icon_label)
+		group_layout.addWidget(rate_label)
+		layout.addWidget(group)
+		return rate_label
+	def set_rates(self,down_bps: float | None,up_bps: float | None) -> None:
+		self._down_label.setText("--" if down_bps is None else _format_rate(down_bps))
+		self._up_label.setText("--" if up_bps is None else _format_rate(up_bps))
+class SystemHistory(QWidget):
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__(parent)
+		self._cpu: list[int] = []
+		self._ram: list[float] = []
+		self._net: list[float] = []
+		self.setFixedHeight(56)
+		self.setAccessibleName("CPU,RAM,and network usage history")
+		self.setToolTip("CPU,RAM,and network usage over approximately one minute")
+	def sizeHint(self) -> QSize:return QSize(200,56)
+	def set_samples(self,cpu: list[int],ram: list[float],net: list[float]) -> None:
+		self._cpu = cpu
+		self._ram = ram
+		self._net = net
+		self.update()
+	def paintEvent(self,event) -> None:
+		painter = QPainter(self)
+		painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+		plot = self.rect().adjusted(2,14,-3,-3)
+		painter.setPen(QColor(Colors.ACCENT))
+		painter.drawText(2,11,"CPU")
+		painter.setPen(QColor(Colors.WARNING))
+		painter.drawText(36,11,"RAM")
+		painter.setPen(QColor(Colors.SUCCESS))
+		painter.drawText(72,11,"NET")
+		painter.setPen(QPen(QColor(255,255,255,28),1))
+		for level in (0.33,0.66):
+			y = plot.bottom() - plot.height() * level
+			painter.drawLine(QPointF(plot.left(),y),QPointF(plot.right(),y))
+		self._draw_series(painter,plot,self._cpu,Colors.ACCENT)
+		self._draw_series(painter,plot,self._ram,Colors.WARNING)
+		self._draw_series(painter,plot,self._net,Colors.SUCCESS)
+	@staticmethod
+	def _draw_series(painter: QPainter,plot: QRect,values: list[int] | list[float],color: str,) -> None:
+		if not values:return
+		max_pts = 60
+		n = len(values)
+		start_idx = max(0,max_pts - n)
+		path = QPainterPath()
+		pts: list[QPointF] = []
+		for index,value in enumerate(values):
+			x = plot.left() + plot.width() * (start_idx + index) / max(1,max_pts - 1)
+			y = plot.bottom() - plot.height() * max(0.0,min(100.0,float(value))) / 100.0
+			pt = QPointF(x,y)
+			pts.append(pt)
+			if index == 0:
+				path.moveTo(pt)
+			else:
+				path.lineTo(pt)
+		if len(pts) == 1:
+			painter.setPen(Qt.PenStyle.NoPen)
+			painter.setBrush(QColor(color))
+			painter.drawEllipse(pts[0],2.5,2.5)
+			return
+		painter.setPen(QPen(QColor(color),1.8))
+		painter.setBrush(Qt.BrushStyle.NoBrush)
+		painter.drawPath(path)
+		painter.setPen(Qt.PenStyle.NoPen)
+		painter.setBrush(QColor(color))
+		painter.drawEllipse(pts[-1],2.5,2.5)
+class SystemPlugin(Plugin):
+	id = "system"
+	name = "System"
+	icon = "activity"
+	priority = 15
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx)
+		self._monitor = SystemMonitor()
+		self._last_snap: dict | None = None
+		self._history: deque[tuple[int,float,float]] = deque(maxlen=30)
+		self._chart: SystemHistory | None = None
+		self._network_rates: NetworkRates | None = None
+		self._timer = QTimer(self)
+		self._timer.timeout.connect(self._refresh)
+		self._timer.start(2000)
+	def create_tile(self) -> Tile:
+		tile = Tile(self.icon)
+		tile.title("System").subtitle("Loading...")
+		tile.action("refresh","Refresh now",self._refresh)
+		self._network_rates = NetworkRates()
+		tile.set_subtitle_widget(self._network_rates)
+		self._chart = SystemHistory()
+		tile.add_detail_widget(self._chart)
+		self._tile = tile
+		self._refresh()
+		return tile
+	def header_text(self) -> tuple[str,str]:
+		snap = self._last_snap
+		if snap is None:return ("CPU -","muted")
+		pct = snap["cpu_percent"]
+		pct_text = str(pct).rjust(3,_FIGURE_SPACE)
+		ram_used = f"{snap['ram_used_gb']:.1f}".rjust(5,_FIGURE_SPACE)
+		ram_total = f"{snap['ram_total_gb']:.0f}".rjust(4,_FIGURE_SPACE)
+		color = "success" if pct < 40 else "warning" if pct < 75 else "danger"
+		return (f"CPU {pct_text}% · RAM {ram_used}/{ram_total}G",color)
+	def header_network_rates(self) -> tuple[str,str] | None:
+		if self._last_snap is None:return None
+		return (_format_rate(self._last_snap["net_down_bps"]),_format_rate(self._last_snap["net_up_bps"]),)
+	def menu(self) -> QMenu | None:
+		m = QMenu()
+		m.addAction("Refresh now",self._refresh)
+		return m
+	def dispose(self) -> None:
+		self._timer.stop()
+	def _refresh(self) -> None:
+		if self._tile is None:return
+		snap = self._monitor.snapshot()
+		self._last_snap = snap
+		if snap is None:
+			self._tile.title("System unavailable")
+			if self._network_rates is not None:
+				self._network_rates.set_rates(None,None)
+			self._tile.set_status("muted")
+			self.header_changed.emit()
+			return
+		cpu_percent = snap["cpu_percent"]
+		ram_used = snap["ram_used_gb"]
+		ram_total = snap["ram_total_gb"]
+		ram_percent = snap["ram_percent"]
+		down_bps = snap["net_down_bps"]
+		up_bps = snap["net_up_bps"]
+		self._tile.title(f"CPU {cpu_percent}% · RAM {ram_used:.1f}/{ram_total:.0f}G")
+		if self._network_rates is not None:
+			self._network_rates.set_rates(down_bps,up_bps)
+		total_bps = down_bps + up_bps
+		self._history.append((cpu_percent,ram_percent,total_bps))
+		if self._chart is not None:
+			peak_bps = max([s[2] for s in self._history] + [1024 * 100])
+			self._chart.set_samples([s[0] for s in self._history],[s[1] for s in self._history],[s[2] * 100.0 / peak_bps for s in self._history],)
+		status = ("success" if cpu_percent < 40
+			else "warning" if cpu_percent < 75
+			else "danger")
+		self._tile.set_status(status)
+		self.header_changed.emit()
+---
+.\powerdock\plugins\vpn\__init__.py
+---
+from .plugin import VpnPlugin
+PLUGIN = VpnPlugin
+---
+.\powerdock\plugins\vpn\controller.py
+---
+from __future__ import annotations
+import ipaddress
+import json
+import os
+import subprocess
+from pathlib import Path
+import requests
+NO_WINDOW = getattr(subprocess,"CREATE_NO_WINDOW",0)
+def find_warp_cli() -> str | None:
+	for p in (r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",r"C:\Program Files (x86)\Cloudflare\Cloudflare WARP\warp-cli.exe",):
+		if os.path.exists(p):return p
+	return None
+def find_openvpn_gui() -> str | None:
+	for p in (r"C:\Program Files\OpenVPN\bin\openvpn-gui.exe",r"C:\Program Files (x86)\OpenVPN\bin\openvpn-gui.exe",):
+		if os.path.exists(p):return p
+	return None
+class VpnController:
+	def __init__(self) -> None:
+		self._ovpn_profiles: dict[str,Path] = {}
+	def get_public_ip(self) -> str:
+		try:
+			resp = requests.get("https://api64.ipify.org?format=json",headers={"User-Agent": "FloatingDock/0.1"},timeout=5,)
+			resp.raise_for_status()
+			data = resp.json()
+			address = data.get("ip") if isinstance(data,dict) else None
+			if not isinstance(address,str):return ""
+			return str(ipaddress.ip_address(address))
+		except Exception:return ""
+	def get_status(self) -> dict:
+		ovpn_running = self._openvpn_running()
+		return {"warp": self._warp_status(),"openvpn": "Connected" if ovpn_running else "Disconnected","openvpn_profile": self._active_openvpn_profile() if ovpn_running else "","installed": {"warp": find_warp_cli() is not None,"openvpn": find_openvpn_gui() is not None,},}
+	def warp_connect(self) -> None:
+		self._run_warp("connect")
+	def warp_disconnect(self) -> None:
+		self._run_warp("disconnect")
+	@staticmethod
+	def _run_warp(action: str) -> None:
+		cli = find_warp_cli()
+		if cli is None:
+			raise RuntimeError("Cloudflare WARP CLI is not installed")
+		result = subprocess.run([cli,action],timeout=10,capture_output=True,text=True,creationflags=NO_WINDOW,)
+		if result.returncode:
+			detail = result.stderr.strip() or result.stdout.strip()
+			raise RuntimeError(detail or f"warp-cli {action} failed with code {result.returncode}")
+	@staticmethod
+	def _parse_json_obj(val) -> dict | None:
+		if isinstance(val,dict):return val
+		if isinstance(val,str):
+			try:
+				parsed = json.loads(val)
+				if isinstance(parsed,dict):return parsed
+			except Exception:
+				pass
+		return None
+	def _read_connect_profiles(self) -> dict[str,Path]:
+		appdata = os.environ.get("APPDATA","")
+		if not appdata:return {}
+		base = Path(appdata) / "OpenVPN Connect"
+		cfg_path = base / "config.json"
+		profiles_dir = base / "profiles"
+		if not cfg_path.is_file() or not profiles_dir.is_dir():return {}
+		try:
+			root = json.loads(cfg_path.read_text(encoding="utf-8"))
+			persisted = self._parse_json_obj(root.get("persist:root"))
+			if not persisted:return {}
+			status_obj = self._parse_json_obj(persisted.get("status"))
+			if not status_obj:return {}
+			profiles_obj = self._parse_json_obj(status_obj.get("profiles"))
+			if not profiles_obj:return {}
+			result: dict[str,Path] = {}
+			for uid,entry in profiles_obj.items():
+				entry_obj = self._parse_json_obj(entry)
+				if not entry_obj:
+					continue
+				ovpn_path = profiles_dir / f"{uid}.ovpn"
+				if not ovpn_path.is_file():
+					continue
+				display = (entry_obj.get("profileDisplayName")
+					or entry_obj.get("profileName")
+					or uid)
+				if isinstance(display,str) and display.strip():
+					result[display.strip()] = ovpn_path
+			return result
+		except Exception:return {}
+	def list_openvpn_profiles(self) -> list[str]:
+		profiles_map = self._read_connect_profiles()
+		candidates = [Path.home() / "OpenVPN" / "config",Path.home() / "Documents" / "OpenVPN" / "config",Path(r"C:\Program Files\OpenVPN\config"),Path(r"C:\Program Files\OpenVPN\config-auto"),Path(r"C:\Program Files (x86)\OpenVPN\config"),]
+		try:
+			import winreg
+			for root,subkey in ((winreg.HKEY_CURRENT_USER,r"Software\OpenVPN-GUI"),(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\OpenVPN"),):
+				try:
+					with winreg.OpenKey(root,subkey) as key:
+						val,_ = winreg.QueryValueEx(key,"config_dir")
+						if val:
+							candidates.insert(0,Path(val))
+				except OSError:
+					pass
+		except ImportError:
+			pass
+		seen_stems = {p.stem for p in profiles_map.values()}
+		for folder in candidates:
+			if not str(folder) or not folder.is_dir():
+				continue
+			for p in sorted(folder.rglob("*.ovpn")):
+				name = p.stem
+				if name not in profiles_map and name not in seen_stems:
+					profiles_map[name] = p
+					seen_stems.add(name)
+		self._ovpn_profiles = profiles_map
+		return sorted(profiles_map.keys(),key=str.casefold)
+	def openvpn_connect(self,profile: str) -> None:
+		exe = find_openvpn_gui()
+		if not exe:return
+		self.disconnect_all()
+		target = self._ovpn_profiles.get(profile)
+		arg = target.name if target is not None else f"{profile}.ovpn"
+		subprocess.Popen([exe,"--connect",arg])
+	def openvpn_disconnect_all(self) -> None:
+		gui = find_openvpn_gui()
+		if gui is None:
+			raise RuntimeError("OpenVPN GUI is not installed")
+		subprocess.run([gui,"--command","disconnect_all"],timeout=3,creationflags=NO_WINDOW,)
+	def disconnect_all(self) -> None:
+		self.warp_disconnect()
+		self.openvpn_disconnect_all()
+	def _warp_status(self) -> str:
+		cli = find_warp_cli()
+		if not cli:return "not_installed"
+		try:
+			r = subprocess.run([cli,"--json","status"],capture_output=True,text=True,timeout=4,creationflags=NO_WINDOW,)
+			if r.returncode == 0 and r.stdout.strip():
+				data = json.loads(r.stdout)
+				s = data.get("status","Unknown")
+				if isinstance(s,dict):return next(iter(s.keys()),"Unknown")
+				if isinstance(s,str) and s:return s
+		except Exception:
+			pass
+		try:
+			r = subprocess.run([cli,"status"],capture_output=True,text=True,timeout=4,creationflags=NO_WINDOW,)
+			out = (r.stdout or r.stderr or "").lower()
+			if "connected" in out and "disconnected" not in out:return "Connected"
+			if "connecting" in out:return "Connecting"
+			if "disconnected" in out:return "Disconnected"
+			return "Unknown" if r.returncode == 0 else "error"
+		except Exception:return "error"
+	def _openvpn_running(self) -> bool:
+		try:
+			r = subprocess.run(["tasklist","/FI","IMAGENAME eq openvpn.exe","/NH"],capture_output=True,text=True,timeout=2,creationflags=NO_WINDOW,)
+			return "openvpn.exe" in r.stdout.lower()
+		except Exception:return False
+	@staticmethod
+	def _log_is_connected(text: str) -> bool:
+		lower = text.lower()
+		connected_idx = lower.rfind("connected,success")
+		init_idx = lower.rfind("initialization sequence completed")
+		exiting_idx = lower.rfind("exiting")
+		auth_failed_idx = lower.rfind("auth_failed")
+		fatal_idx = lower.rfind("fatal error")
+		return (connected_idx >= 0
+			and connected_idx > exiting_idx
+			and connected_idx > auth_failed_idx
+			and connected_idx > fatal_idx) or (init_idx >= 0
+			and init_idx > exiting_idx
+			and init_idx > auth_failed_idx
+			and init_idx > fatal_idx)
+	def _active_openvpn_profile(self) -> str:
+		log_dir = Path.home() / "OpenVPN" / "log"
+		if not log_dir.is_dir():return ""
+		try:
+			logs = sorted(log_dir.glob("*.log"),key=lambda p: p.stat().st_mtime,reverse=True,)
+		except OSError:return ""
+		if not logs:return ""
+		chosen = None
+		for log_file in logs:
+			try:
+				text = log_file.read_text(encoding="utf-8",errors="ignore")
+			except OSError:
+				continue
+			if self._log_is_connected(text):
+				chosen = log_file
+				break
+		if chosen is None:
+			chosen = logs[0]
+		config_name = chosen.stem
+		for display_name,path in self._ovpn_profiles.items():
+			if path.stem.casefold() == config_name.casefold():return display_name
+		return config_name
+---
+.\powerdock\plugins\vpn\plugin.py
+---
+from __future__ import annotations
+import logging
+import threading
+from collections.abc import Callable
+from PySide6.QtCore import QTimer,Qt,Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QHBoxLayout,QMenu,QPushButton,QWidget
+from ...core.plugin import Plugin,PluginContext
+from ...ui.widgets import CopyableLabel,NoWheelComboBox,Tile
+from .controller import VpnController
+log = logging.getLogger(__name__)
+class VpnPlugin(Plugin):
+	id = "vpn"
+	name = "VPN"
+	icon = "shield"
+	priority = 5
+	_status_ready = Signal(dict)
+	_action_finished = Signal(bool,str)
+	_ip_ready = Signal(str,str)
+	def __init__(self,ctx: PluginContext):
+		super().__init__(ctx)
+		self._controller = VpnController()
+		self._status: dict = {}
+		self._active_ovpn_profile = ""
+		self._public_ip = ""
+		self._ip_error = ""
+		self._ip_refreshing = False
+		self._ip_label: CopyableLabel | None = None
+		self._status_ready.connect(self._apply_status)
+		self._action_finished.connect(self._show_action_result)
+		self._ip_ready.connect(self._apply_public_ip)
+		self._polling = False
+		self._notice = ""
+		self._timer = QTimer(self)
+		self._timer.timeout.connect(self._poll)
+		self._timer.start(3000)
+		self._notice_timer = QTimer(self)
+		self._notice_timer.setSingleShot(True)
+		self._notice_timer.timeout.connect(self._clear_notice)
+		self._ip_timer = QTimer(self)
+		self._ip_timer.timeout.connect(self._refresh_public_ip)
+		self._ip_timer.start(60_000)
+		self._poll()
+		self._refresh_public_ip()
+	def create_tile(self) -> Tile:
+		tile = Tile(self.icon)
+		tile.title("VPN").subtitle("Checking...")
+		tile.action("close","Disconnect all",self._disconnect_all)
+		self._copy_ip_action = tile.action("copy","Copy public IP",self._copy_public_ip)
+		self._copy_ip_action.setEnabled(False)
+		detail = QWidget()
+		detail_layout = QHBoxLayout(detail)
+		detail_layout.setContentsMargins(0,2,0,0)
+		detail_layout.setSpacing(6)
+		self._ip_label = CopyableLabel()
+		self._ip_label.setObjectName("TileSubtitle")
+		self._profile_combo = NoWheelComboBox()
+		self._profile_combo.setStyleSheet("QComboBox {background: rgba(255,255,255,0.06);border: 1px solid rgba(255,255,255,0.10);"
+			" border-radius: 6px;padding: 3px 8px;font-size: 11px;min-width: 110px;}"
+			"QComboBox::drop-down {border: none;width: 18px;}"
+			"QComboBox QAbstractItemView {background: #14171f;border: 1px solid rgba(255,255,255,0.12);"
+			" selection-background-color: rgba(255,255,255,0.12);}")
+		self._profile_combo.addItem("Cloudflare WARP",("warp",""))
+		for prof in self._controller.list_openvpn_profiles():
+			self._profile_combo.addItem(f"OVPN: {prof}",("ovpn",prof))
+		self._profile_combo.currentIndexChanged.connect(self._update_profile_btn)
+		self._profile_btn = QPushButton("Connect")
+		self._profile_btn.setObjectName("ActionButton")
+		self._profile_btn.setFixedHeight(24)
+		self._profile_btn.setStyleSheet("padding: 0 10px;font-size: 11px;")
+		self._profile_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+		self._profile_btn.clicked.connect(self._on_profile_btn_clicked)
+		detail_layout.addWidget(self._ip_label,1)
+		detail_layout.addWidget(self._profile_combo)
+		detail_layout.addWidget(self._profile_btn)
+		tile.add_detail_widget(detail)
+		self._update_ip_label()
+		self._tile = tile
+		return tile
+	def header_text(self) -> tuple[str,str]:
+		if not self._status:return ("VPN ...","muted")
+		warp = self._status.get("warp","")
+		ovpn = self._status.get("openvpn","")
+		if warp == "Connected":return ("WARP","success")
+		if ovpn == "Connected":return ("OVPN","success")
+		if warp == "Connecting" or ovpn == "Connecting":return ("VPN ...","warning")
+		return ("VPN off","muted")
+	def header_subtext(self) -> str:
+		if self._public_ip:return f"IP: {self._public_ip}"
+		if self._ip_error:return "IP: unavailable"
+		return "IP: checking..."
+	def header_subtext_value(self) -> str:return self._public_ip
+	def primary_action(self) -> None:
+		self._on_profile_btn_clicked()
+	def menu(self) -> QMenu | None:
+		m = QMenu()
+		m.addAction("Refresh",self._poll)
+		m.addSeparator()
+		m.addAction("WARP connect",lambda _checked=False: self._run_async(self._controller.warp_connect,"WARP connect requested"),)
+		m.addAction("WARP disconnect",lambda _checked=False: self._run_async(self._controller.warp_disconnect,"WARP disconnect requested"),)
+		m.addSeparator()
+		m.addAction("Disconnect all",lambda _checked=False: self._run_async(self._controller.disconnect_all,"Disconnect all requested"),)
+		return m
+	def dispose(self) -> None:
+		self._timer.stop()
+		self._notice_timer.stop()
+		self._ip_timer.stop()
+	def _poll(self) -> None:
+		if self._polling:return
+		self._polling = True
+		def _work():
+			try:
+				status = self._controller.get_status()
+				self._status_ready.emit(status)
+			except Exception:
+				log.exception("VPN poll failed")
+			finally:
+				self._polling = False
+		threading.Thread(target=_work,daemon=True).start()
+	def _apply_status(self,status: dict) -> None:
+		prev_warp = self._status.get("warp")
+		prev_ovpn = self._status.get("openvpn")
+		self._status = status
+		if ((status.get("warp") == "Connected" and prev_warp != "Connected")
+			or (status.get("openvpn") == "Connected" and prev_ovpn != "Connected")
+			or (status.get("warp") == "Disconnected" and prev_warp == "Connected")
+			or (status.get("openvpn") == "Disconnected" and prev_ovpn == "Connected")):
+			self._refresh_public_ip()
+		if self._tile is None:return
+		warp = status.get("warp","error")
+		ovpn = status.get("openvpn","Disconnected")
+		installed = status.get("installed",{})
+		if not installed.get("warp") and not installed.get("openvpn"):
+			self._tile.title("No VPN installed")
+			subtitle = "Install WARP or OpenVPN"
+			self._tile.set_status("muted")
+		else:
+			self._tile.title(f"WARP: {self._humanize(warp)}")
+			subtitle = f"OpenVPN: {ovpn}"
+			if warp == "Connected" or ovpn == "Connected":
+				self._tile.set_status("success")
+			elif warp == "Connecting":
+				self._tile.set_status("warning")
+			else:
+				self._tile.set_status("muted")
+		if self._notice:
+			subtitle = f"{subtitle}  ·  {self._notice}"
+		if status.get("openvpn") != "Connected":
+			self._active_ovpn_profile = ""
+		self._tile.subtitle(subtitle)
+		self._update_profile_btn()
+		self.header_changed.emit()
+	@staticmethod
+	def _humanize(state: str) -> str:return {"Connected": "Connected","Disconnected": "Disconnected","Connecting": "Connecting...","not_installed": "not installed","error": "error",}.get(state,state)
+	def _run_async(self,fn: Callable[[],None],description: str) -> None:
+		def _work():
+			try:
+				fn()
+			except Exception as exc:
+				log.exception("VPN action failed")
+				self._action_finished.emit(False,str(exc))
+			else:
+				self._action_finished.emit(True,description)
+		threading.Thread(target=_work,daemon=True).start()
+	def _refresh_public_ip(self) -> None:
+		if self._ip_refreshing:return
+		self._ip_refreshing = True
+		def _work() -> None:
+			last_exc: Exception | None = None
+			try:
+				for attempt in range(4):
+					try:
+						address = self._controller.get_public_ip()
+						self._ip_ready.emit(address,"")
+						return
+					except Exception as exc:
+						last_exc = exc
+						if attempt < 3:
+							import time
+							time.sleep(1.5)
+				log.warning("public IP lookup failed after retries: %s",last_exc)
+				self._ip_ready.emit("",str(last_exc or "lookup failed"))
+			finally:
+				self._ip_refreshing = False
+		threading.Thread(target=_work,daemon=True,name="public-ip").start()
+	def _apply_public_ip(self,address: str,error: str) -> None:
+		self._public_ip = address
+		self._ip_error = error
+		self._update_ip_label()
+		self.header_changed.emit()
+	def _update_ip_label(self) -> None:
+		if self._ip_label is None:return
+		if self._public_ip:
+			self._ip_label.setText(f"Public IP: {self._public_ip}")
+			self._ip_label.setToolTip("Click to copy public IP · Public egress IP via api64.ipify.org")
+			self._ip_label.set_copy_value(self._public_ip)
+			self._copy_ip_action.setEnabled(True)
+		elif self._ip_error:
+			self._ip_label.setText("Public IP lookup failed")
+			self._ip_label.setToolTip(self._ip_error)
+			self._ip_label.set_copy_value("")
+			self._copy_ip_action.setEnabled(False)
+		else:
+			self._ip_label.setText("Public IP: checking...")
+			self._ip_label.setToolTip("Public egress IP via api64.ipify.org")
+			self._ip_label.set_copy_value("")
+			self._copy_ip_action.setEnabled(False)
+	def _copy_public_ip(self) -> None:
+		if self._public_ip:
+			QGuiApplication.clipboard().setText(self._public_ip)
+	def _show_action_result(self,success: bool,message: str) -> None:
+		self._notice = message if success else f"Action failed: {message}"
+		self._notice_timer.start(7000)
+		self._apply_status(self._status)
+		self._poll()
+		self._refresh_public_ip()
+	def _clear_notice(self) -> None:
+		self._notice = ""
+		self._apply_status(self._status)
+	def _selected_is_connected(self) -> bool:
+		data = self._profile_combo.currentData() if hasattr(self,"_profile_combo") else None
+		if not data:return False
+		kind,name = data
+		if kind == "warp":return self._status.get("warp") == "Connected"
+		if self._status.get("openvpn") != "Connected":return False
+		active = self._status.get("openvpn_profile") or self._active_ovpn_profile
+		if active:return active == name
+		return False
+	def _update_profile_btn(self) -> None:
+		if hasattr(self,"_profile_btn"):
+			self._profile_btn.setText("Disconnect" if self._selected_is_connected() else "Connect")
+	def _on_profile_btn_clicked(self) -> None:
+		if self._selected_is_connected():
+			data = self._profile_combo.currentData()
+			if not data:return
+			kind = data[0]
+			if kind == "warp":
+				self._run_async(self._controller.warp_disconnect,"WARP disconnect requested",)
+			elif kind == "ovpn":
+				self._run_async(self._controller.openvpn_disconnect_all,"OpenVPN disconnect requested",)
+		else:
+			self._connect_selected_profile()
+	def _connect_selected_profile(self) -> None:
+		data = self._profile_combo.currentData()
+		if not data:return
+		kind,name = data
+		if kind == "warp":
+			self._run_async(self._controller.warp_connect,"WARP connect requested")
+		elif kind == "ovpn" and name:
+			self._active_ovpn_profile = name
+			self._run_async(lambda: self._controller.openvpn_connect(name),f"Connecting {name}...",)
+	def _toggle_warp(self) -> None:
+		self.primary_action()
+	def _disconnect_all(self) -> None:
+		self._run_async(self._controller.disconnect_all,"Disconnect all requested")
+---
+.\powerdock\ui\__init__.py
+---
+"""Dock UI components."""
+---
+.\powerdock\ui\chrome.py
+---
+from __future__ import annotations
+import ctypes
+import sys
+class _ACCENT_POLICY(ctypes.Structure):
+	_fields_ = [("AccentState",ctypes.c_int),("AccentFlags",ctypes.c_int),("GradientColor",ctypes.c_uint),("AnimationId",ctypes.c_int),]
+class _WINCOMPATTRDATA(ctypes.Structure):
+	_fields_ = [("Attribute",ctypes.c_int),("Data",ctypes.c_void_p),("SizeOfData",ctypes.c_size_t),]
+def _hwnd(widget) -> int:return int(widget.winId())
+def _win_build() -> int:
+	try:return sys.getwindowsversion().build
+	except Exception:return 0
+def apply_backdrop(widget,style: str = "auto",acrylic_tint: str = "1e1e1ecc") -> str:
+	if style == "auto":
+		style = "mica" if _win_build() >= 22621 else "acrylic"
+	hwnd = _hwnd(widget)
+	if style == "mica":
+		try:
+			dark = ctypes.c_int(1)
+			ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,20,ctypes.byref(dark),4)
+			backdrop = ctypes.c_int(2)
+			ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,38,ctypes.byref(backdrop),4)
+			corner = ctypes.c_int(2)
+			ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,33,ctypes.byref(corner),4)
+			return "mica"
+		except Exception:
+			pass
+	_apply_acrylic(hwnd,acrylic_tint)
+	return "acrylic"
+def _apply_acrylic(hwnd: int,tint: str) -> None:
+	r = int(tint[0:2],16)
+	g = int(tint[2:4],16)
+	b = int(tint[4:6],16)
+	a = int(tint[6:8],16)
+	gradient = (a << 24) | (b << 16) | (g << 8) | r
+	policy = _ACCENT_POLICY(AccentState=4,AccentFlags=2,GradientColor=gradient,AnimationId=0,)
+	data = _WINCOMPATTRDATA(Attribute=19,Data=ctypes.cast(ctypes.pointer(policy),ctypes.c_void_p),SizeOfData=ctypes.sizeof(policy),)
+	ctypes.windll.user32.SetWindowCompositionAttribute(hwnd,ctypes.byref(data))
+---
+.\powerdock\ui\icons.py
+---
+from __future__ import annotations
+from functools import lru_cache
+from PySide6.QtCore import QPointF,QRectF,Qt
+from PySide6.QtGui import (QColor,QIcon,QPainter,QPainterPath,QPen,QPixmap,)
+from .theme import Colors
+def _make_pixmap(size: int,draw_fn) -> QPixmap:
+	dpr = 2
+	px = QPixmap(size * dpr,size * dpr)
+	px.setDevicePixelRatio(dpr)
+	px.fill(Qt.GlobalColor.transparent)
+	p = QPainter(px)
+	p.setRenderHint(QPainter.RenderHint.Antialiasing,True)
+	p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,True)
+	draw_fn(p,float(size))
+	p.end()
+	return px
+def _pen(color: str | QColor,width: float = 1.6) -> QPen:
+	pen = QPen(QColor(color) if isinstance(color,str) else color)
+	pen.setWidthF(width)
+	pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+	pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+	return pen
+@lru_cache(maxsize=128)
+def get_icon(name: str,color: str = Colors.TEXT_PRIMARY,size: int = 16) -> QIcon:
+	"""Return a crisp,HiDPI-ready vector QIcon."""
+	def draw(p: QPainter,s: float) -> None:
+		m = s / 16.0
+		p.setPen(_pen(color,1.55 * m))
+		p.setBrush(Qt.BrushStyle.NoBrush)
+		if name == "key":
+			p.drawEllipse(QRectF(2.5 * m,5.5 * m,5.0 * m,5.0 * m))
+			p.drawLine(QPointF(7.5 * m,8.0 * m),QPointF(14.0 * m,8.0 * m))
+			p.drawLine(QPointF(11.5 * m,8.0 * m),QPointF(11.5 * m,10.5 * m))
+			p.drawLine(QPointF(14.0 * m,8.0 * m),QPointF(14.0 * m,10.5 * m))
+		elif name == "chevron-down":
+			path = QPainterPath()
+			path.moveTo(4.0 * m,6.0 * m)
+			path.lineTo(8.0 * m,10.0 * m)
+			path.lineTo(12.0 * m,6.0 * m)
+			p.drawPath(path)
+		elif name == "chevron-up":
+			path = QPainterPath()
+			path.moveTo(4.0 * m,10.0 * m)
+			path.lineTo(8.0 * m,6.0 * m)
+			path.lineTo(12.0 * m,10.0 * m)
+			p.drawPath(path)
+		elif name == "download":
+			p.drawLine(QPointF(8.0 * m,2.5 * m),QPointF(8.0 * m,10.0 * m))
+			p.drawLine(QPointF(5.0 * m,7.5 * m),QPointF(8.0 * m,10.5 * m))
+			p.drawLine(QPointF(8.0 * m,10.5 * m),QPointF(11.0 * m,7.5 * m))
+			p.drawLine(QPointF(3.0 * m,13.0 * m),QPointF(13.0 * m,13.0 * m))
+		elif name == "upload":
+			p.drawLine(QPointF(8.0 * m,10.5 * m),QPointF(8.0 * m,3.0 * m))
+			p.drawLine(QPointF(5.0 * m,6.0 * m),QPointF(8.0 * m,3.0 * m))
+			p.drawLine(QPointF(8.0 * m,3.0 * m),QPointF(11.0 * m,6.0 * m))
+			p.drawLine(QPointF(3.0 * m,13.0 * m),QPointF(13.0 * m,13.0 * m))
+		elif name == "thermometer":
+			p.drawRoundedRect(QRectF(6.0 * m,2.0 * m,4.0 * m,9.0 * m),2.0 * m,2.0 * m)
+			p.drawEllipse(QRectF(4.5 * m,9.0 * m,7.0 * m,7.0 * m))
+			p.drawLine(QPointF(8.0 * m,5.0 * m),QPointF(8.0 * m,12.0 * m))
+		elif name == "shield":
+			path = QPainterPath()
+			path.moveTo(8.0 * m,2.0 * m)
+			path.lineTo(13.0 * m,4.2 * m)
+			path.lineTo(13.0 * m,8.2 * m)
+			path.quadTo(13.0 * m,12.2 * m,8.0 * m,14.2 * m)
+			path.quadTo(3.0 * m,12.2 * m,3.0 * m,8.2 * m)
+			path.lineTo(3.0 * m,4.2 * m)
+			path.closeSubpath()
+			p.drawPath(path)
+		elif name == "shield-check":
+			path = QPainterPath()
+			path.moveTo(8.0 * m,2.0 * m)
+			path.lineTo(13.0 * m,4.2 * m)
+			path.lineTo(13.0 * m,8.2 * m)
+			path.quadTo(13.0 * m,12.2 * m,8.0 * m,14.2 * m)
+			path.quadTo(3.0 * m,12.2 * m,3.0 * m,8.2 * m)
+			path.lineTo(3.0 * m,4.2 * m)
+			path.closeSubpath()
+			p.drawPath(path)
+			ck = QPainterPath()
+			ck.moveTo(5.6 * m,8.2 * m)
+			ck.lineTo(7.3 * m,9.9 * m)
+			ck.lineTo(10.6 * m,6.4 * m)
+			p.drawPath(ck)
+		elif name == "globe":
+			p.drawEllipse(QRectF(2.5 * m,2.5 * m,11.0 * m,11.0 * m))
+			p.drawEllipse(QRectF(5.5 * m,2.5 * m,5.0 * m,11.0 * m))
+			p.drawLine(QPointF(2.7 * m,8.0 * m),QPointF(13.3 * m,8.0 * m))
+		elif name == "refresh":
+			p.drawArc(QRectF(3.0 * m,3.0 * m,10.0 * m,10.0 * m),35 * 16,285 * 16)
+			arr = QPainterPath()
+			arr.moveTo(11.2 * m,2.8 * m)
+			arr.lineTo(13.2 * m,4.8 * m)
+			arr.lineTo(10.5 * m,5.4 * m)
+			p.drawPath(arr)
+		elif name == "copy":
+			p.drawRoundedRect(QRectF(5.5 * m,5.5 * m,7.5 * m,8.0 * m),1.5 * m,1.5 * m)
+			path = QPainterPath()
+			path.moveTo(10.5 * m,5.5 * m)
+			path.lineTo(10.5 * m,3.5 * m)
+			path.quadTo(10.5 * m,2.5 * m,9.5 * m,2.5 * m)
+			path.lineTo(4.0 * m,2.5 * m)
+			path.quadTo(3.0 * m,2.5 * m,3.0 * m,3.5 * m)
+			path.lineTo(3.0 * m,9.5 * m)
+			path.quadTo(3.0 * m,10.5 * m,4.0 * m,10.5 * m)
+			path.lineTo(5.5 * m,10.5 * m)
+			p.drawPath(path)
+		elif name == "power":
+			p.drawArc(QRectF(3.2 * m,3.5 * m,9.6 * m,9.6 * m),130 * 16,280 * 16)
+			p.drawLine(QPointF(8.0 * m,2.2 * m),QPointF(8.0 * m,7.2 * m))
+		elif name == "play":
+			path = QPainterPath()
+			path.moveTo(5.0 * m,3.5 * m)
+			path.lineTo(12.5 * m,8.0 * m)
+			path.lineTo(5.0 * m,12.5 * m)
+			path.closeSubpath()
+			p.setBrush(QColor(color))
+			p.drawPath(path)
+		elif name == "stop":
+			p.setBrush(QColor(color))
+			p.drawRoundedRect(QRectF(4.2 * m,4.2 * m,7.6 * m,7.6 * m),1.4 * m,1.4 * m)
+		elif name == "pause":
+			p.setPen(Qt.PenStyle.NoPen)
+			p.setBrush(QColor(color))
+			p.drawRoundedRect(QRectF(4.3 * m,3.6 * m,2.4 * m,8.8 * m),0.8 * m,0.8 * m)
+			p.drawRoundedRect(QRectF(9.3 * m,3.6 * m,2.4 * m,8.8 * m),0.8 * m,0.8 * m)
+		elif name == "record":
+			p.setPen(Qt.PenStyle.NoPen)
+			p.setBrush(QColor(color))
+			p.drawEllipse(QRectF(4.0 * m,4.0 * m,8.0 * m,8.0 * m))
+		elif name == "broadcast":
+			p.setBrush(QColor(color))
+			p.drawEllipse(QRectF(6.5 * m,6.5 * m,3.0 * m,3.0 * m))
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.drawArc(QRectF(4.2 * m,4.2 * m,7.6 * m,7.6 * m),135 * 16,90 * 16)
+			p.drawArc(QRectF(4.2 * m,4.2 * m,7.6 * m,7.6 * m),-45 * 16,90 * 16)
+			p.drawArc(QRectF(2.0 * m,2.0 * m,12.0 * m,12.0 * m),135 * 16,90 * 16)
+			p.drawArc(QRectF(2.0 * m,2.0 * m,12.0 * m,12.0 * m),-45 * 16,90 * 16)
+		elif name == "lock":
+			p.drawRoundedRect(QRectF(3.5 * m,7.2 * m,9.0 * m,6.3 * m),1.6 * m,1.6 * m)
+			path = QPainterPath()
+			path.moveTo(5.5 * m,7.2 * m)
+			path.lineTo(5.5 * m,5.2 * m)
+			path.arcTo(QRectF(5.5 * m,2.7 * m,5.0 * m,5.0 * m),180,-180)
+			path.lineTo(10.5 * m,7.2 * m)
+			p.drawPath(path)
+		elif name == "launch":
+			p.drawRoundedRect(QRectF(3.0 * m,4.5 * m,8.5 * m,8.5 * m),1.6 * m,1.6 * m)
+			path = QPainterPath()
+			path.moveTo(8.5 * m,3.0 * m)
+			path.lineTo(13.0 * m,3.0 * m)
+			path.lineTo(13.0 * m,7.5 * m)
+			p.drawPath(path)
+			p.drawLine(QPointF(7.5 * m,8.5 * m),QPointF(12.8 * m,3.2 * m))
+		elif name == "gpu":
+			p.drawRoundedRect(QRectF(4.0 * m,4.0 * m,8.0 * m,8.0 * m),1.4 * m,1.4 * m)
+			p.drawRect(QRectF(6.2 * m,6.2 * m,3.6 * m,3.6 * m))
+			for pos in (6.0,10.0):
+				p.drawLine(QPointF(pos * m,2.2 * m),QPointF(pos * m,4.0 * m))
+				p.drawLine(QPointF(pos * m,12.0 * m),QPointF(pos * m,13.8 * m))
+				p.drawLine(QPointF(2.2 * m,pos * m),QPointF(4.0 * m,pos * m))
+				p.drawLine(QPointF(12.0 * m,pos * m),QPointF(13.8 * m,pos * m))
+		elif name == "monitor":
+			p.drawRoundedRect(QRectF(1.8 * m,2.5 * m,12.4 * m,9.0 * m),1.2 * m,1.2 * m)
+			p.drawLine(QPointF(8.0 * m,11.5 * m),QPointF(8.0 * m,14.0 * m))
+			p.drawLine(QPointF(5.3 * m,14.0 * m),QPointF(10.7 * m,14.0 * m))
+		elif name == "activity":
+			pts = [QPointF(2.0 * m,8.5 * m),QPointF(4.6 * m,8.5 * m),QPointF(6.3 * m,3.5 * m),QPointF(9.3 * m,12.5 * m),QPointF(11.2 * m,7.0 * m),QPointF(14.0 * m,7.0 * m),]
+			for i in range(len(pts) - 1):
+				p.drawLine(pts[i],pts[i + 1])
+		elif name == "close":
+			p.drawLine(QPointF(4.2 * m,4.2 * m),QPointF(11.8 * m,11.8 * m))
+			p.drawLine(QPointF(11.8 * m,4.2 * m),QPointF(4.2 * m,11.8 * m))
+		elif name == "dot":
+			p.setPen(Qt.PenStyle.NoPen)
+			p.setBrush(QColor(color))
+			p.drawEllipse(QRectF(4.5 * m,4.5 * m,7.0 * m,7.0 * m))
+	return QIcon(_make_pixmap(size,draw))
+---
+.\powerdock\ui\theme.py
+---
+class Colors:
+	TEXT_PRIMARY = "#f1f3f7"
+	TEXT_SECONDARY = "#9aa3b2"
+	TEXT_MUTED = "#5e6778"
+	SUCCESS = "#34d399"
+	WARNING = "#fbbf24"
+	DANGER = "#f87171"
+	ACCENT = "#60a5fa"
+	STATUS = {"success": SUCCESS,"warning": WARNING,"danger": DANGER,"accent": ACCENT,"muted": TEXT_MUTED,}
+STYLESHEET = f"""
+* {{color: {Colors.TEXT_PRIMARY};font-family: "Inter","Segoe UI Variable","Segoe UI",sans-serif;}}
+QWidget#Root {{background: rgba(14,16,22,0.76);border: 1px solid rgba(255,255,255,0.09);border-radius: 14px;}}
+QFrame#Tile {{background-color: rgba(255,255,255,0.035);border: 1px solid rgba(255,255,255,0.06);border-radius: 10px;}}
+QFrame#Tile:hover {{background-color: rgba(255,255,255,0.055);border: 1px solid rgba(255,255,255,0.10);}}
+QPushButton {{background-color: rgba(255,255,255,0.05);border: 1px solid rgba(255,255,255,0.08);border-radius: 7px;padding: 3px 8px;color: {Colors.TEXT_PRIMARY};}}
+QPushButton:hover {{background-color: rgba(255,255,255,0.12);border: 1px solid rgba(255,255,255,0.16);}}
+QPushButton:pressed {{background-color: rgba(255,255,255,0.18);}}
+QPushButton#ActionButton {{background: rgba(255,255,255,0.05);border: 1px solid rgba(255,255,255,0.07);border-radius: 7px;color: {Colors.TEXT_SECONDARY};}}
+QPushButton#ActionButton:hover {{background: rgba(255,255,255,0.12);border: 1px solid rgba(255,255,255,0.16);color: {Colors.TEXT_PRIMARY};}}
+QPushButton#ActionButton:pressed {{background: rgba(255,255,255,0.18);}}
+QPushButton#Pill {{background: rgba(255,255,255,0.05);border: 1px solid rgba(255,255,255,0.07);border-radius: 12px;padding: 2px 8px 2px 7px;color: {Colors.TEXT_PRIMARY};font-size: 10px;font-weight: 500;text-align: left;}}
+QPushButton#Pill:hover {{background: rgba(255,255,255,0.10);border: 1px solid rgba(255,255,255,0.14);}}
+QScrollBar:vertical {{width: 5px;margin: 5px 2px 5px 0;background: transparent;}}
+QScrollBar::handle:vertical {{min-height: 28px;border-radius: 3px;background: rgba(255,255,255,0.18);}}
+QScrollBar::handle:vertical:hover {{background: rgba(255,255,255,0.34);}}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height: 0;border: none;}}
+QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {{background: transparent;}}
+QLabel#TileTitle {{font-size: 12px;font-weight: 600;color: {Colors.TEXT_PRIMARY};}}
+QLabel#TileSubtitle {{font-size: 10.5px;color: {Colors.TEXT_SECONDARY};}}
+QMenu {{background: rgba(18,21,28,0.96);border: 1px solid rgba(255,255,255,0.12);border-radius: 10px;padding: 4px;}}
+QMenu::item {{padding: 5px 12px;border-radius: 6px;font-size: 11px;color: {Colors.TEXT_PRIMARY};}}
+QMenu::item:selected {{background: rgba(255,255,255,0.10);}}
+QMenu::separator {{height: 1px;background: rgba(255,255,255,0.08);margin: 4px 8px;}}
+QDialog {{background: #12151c;border: 1px solid rgba(255,255,255,0.10);border-radius: 12px;}}
+QLineEdit {{background: rgba(255,255,255,0.05);border: 1px solid rgba(255,255,255,0.12);border-radius: 7px;padding: 5px 8px;color: {Colors.TEXT_PRIMARY};font-size: 11.5px;selection-background-color: rgba(96,165,250,0.35);}}
+QLineEdit:focus {{border: 1px solid {Colors.ACCENT};background: rgba(255,255,255,0.07);}}
+QComboBox {{background: rgba(255,255,255,0.05);border: 1px solid rgba(255,255,255,0.10);border-radius: 6px;padding: 2px 6px;font-size: 10.5px;min-height: 20px;}}
+QComboBox::drop-down {{border: none;width: 18px;}}
+QComboBox QAbstractItemView {{background: #14171f;border: 1px solid rgba(255,255,255,0.12);selection-background-color: rgba(255,255,255,0.12);}}
+"""
+---
+.\powerdock\ui\widgets.py
+---
+from __future__ import annotations
+from typing import Callable
+from PySide6.QtCore import QPoint,QRectF,QSize,Qt,Signal
+from PySide6.QtGui import (QColor,QGuiApplication,QKeyEvent,QMouseEvent,QPainter,QPen,QWheelEvent,)
+from PySide6.QtWidgets import (QComboBox,QFrame,QHBoxLayout,QLabel,QPushButton,QSizePolicy,QSlider,QToolTip,QVBoxLayout,QWidget,)
+from .icons import get_icon
+from .theme import Colors
+class NoWheelComboBox(QComboBox):
+	def wheelEvent(self,event: QWheelEvent) -> None:
+		event.ignore()
+class NoWheelSlider(QSlider):
+	def wheelEvent(self,event: QWheelEvent) -> None:
+		event.ignore()
+class DragLabel(QLabel):
+	def __init__(self,text: str,parent: QWidget | None = None):
+		super().__init__(text,parent)
+		self._drag_offset = None
+		self.setCursor(Qt.CursorShape.SizeAllCursor)
+		self.setToolTip("Drag to move")
+	def mousePressEvent(self,event: QMouseEvent) -> None:
+		if event.button() == Qt.MouseButton.LeftButton:
+			window = self.window()
+			handle = window.windowHandle()
+			if handle is not None and handle.startSystemMove():
+				event.accept()
+				return
+			self._drag_offset = (event.globalPosition().toPoint() - window.frameGeometry().topLeft())
+		super().mousePressEvent(event)
+	def mouseMoveEvent(self,event: QMouseEvent) -> None:
+		if (self._drag_offset is not None
+			and event.buttons() & Qt.MouseButton.LeftButton):
+			self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+			event.accept()
+			return
+		super().mouseMoveEvent(event)
+	def mouseReleaseEvent(self,event: QMouseEvent) -> None:
+		self._drag_offset = None
+		super().mouseReleaseEvent(event)
+class ResizeHandle(QWidget):
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__(parent)
+		self._drag_origin: QPoint | None = None
+		self._start_size: QSize | None = None
+		self._start_geom = None
+		self._upward = False
+		self.setFixedSize(28,28)
+		self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+		self.setToolTip("Drag to resize")
+		self.setAccessibleName("Resize dock")
+		self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+	def set_upward(self,upward: bool) -> None:
+		self._upward = upward
+		self.setCursor(Qt.CursorShape.SizeBDiagCursor if upward else Qt.CursorShape.SizeFDiagCursor)
+		self.update()
+	def paintEvent(self,event) -> None:
+		painter = QPainter(self)
+		painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+		pen = QPen(QColor(255,255,255,110))
+		pen.setWidthF(1.5)
+		pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+		painter.setPen(pen)
+		w,h = self.width(),self.height()
+		if self._upward:
+			painter.drawLine(w - 13,5,w - 5,13)
+			painter.drawLine(w - 9,5,w - 5,9)
+		else:
+			painter.drawLine(w - 13,h - 5,w - 5,h - 13)
+			painter.drawLine(w - 9,h - 5,w - 5,h - 9)
+		if self.hasFocus():
+			bounds = self.rect().adjusted(2,2,-2,-2)
+			painter.setPen(QColor(Colors.ACCENT))
+			painter.setBrush(Qt.BrushStyle.NoBrush)
+			painter.drawRoundedRect(bounds,5,5)
+	def mousePressEvent(self,event: QMouseEvent) -> None:
+		if event.button() == Qt.MouseButton.LeftButton:
+			window = self.window()
+			handle = window.windowHandle()
+			edges = Qt.Edge.RightEdge | (Qt.Edge.TopEdge if self._upward else Qt.Edge.BottomEdge)
+			if handle is not None and handle.startSystemResize(edges):
+				event.accept()
+				return
+			self._drag_origin = event.globalPosition().toPoint()
+			self._start_size = window.size()
+			self._start_geom = window.geometry()
+		super().mousePressEvent(event)
+	def mouseMoveEvent(self,event: QMouseEvent) -> None:
+		if (self._drag_origin is not None
+			and self._start_size is not None
+			and event.buttons() & Qt.MouseButton.LeftButton):
+			delta = event.globalPosition().toPoint() - self._drag_origin
+			window = self.window()
+			if self._upward and self._start_geom is not None:
+				new_w = max(window.minimumWidth(),min(window.maximumWidth(),self._start_geom.width() + delta.x()))
+				new_h = max(window.minimumHeight(),self._start_geom.height() - delta.y())
+				new_y = self._start_geom.bottom() + 1 - new_h
+				window.setGeometry(self._start_geom.x(),new_y,new_w,new_h)
+			else:
+				window.resize(self._start_size.width() + delta.x(),self._start_size.height() + delta.y(),)
+			event.accept()
+			return
+		super().mouseMoveEvent(event)
+	def mouseReleaseEvent(self,event: QMouseEvent) -> None:
+		self._drag_origin = None
+		self._start_size = None
+		self._start_geom = None
+		super().mouseReleaseEvent(event)
+	def keyPressEvent(self,event: QKeyEvent) -> None:
+		step = 40 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 10
+		width,height = self.window().width(),self.window().height()
+		if event.key() == Qt.Key.Key_Left:
+			width -= step
+		elif event.key() == Qt.Key.Key_Right:
+			width += step
+		elif event.key() == Qt.Key.Key_Up:
+			height -= step
+		elif event.key() == Qt.Key.Key_Down:
+			height += step
+		else:
+			super().keyPressEvent(event)
+			return
+		self.window().resize(width,height)
+		event.accept()
+class ActionButton(QPushButton):
+	def __init__(self,icon_name: str,tooltip: str,parent: QWidget | None = None):
+		super().__init__(parent)
+		self._icon_name = icon_name
+		self.setIcon(get_icon(icon_name,Colors.TEXT_SECONDARY,14))
+		self.setIconSize(QSize(14,14))
+		self.setToolTip(tooltip)
+		self.setObjectName("ActionButton")
+		self.setFixedSize(24,24)
+		self.setCursor(Qt.CursorShape.PointingHandCursor)
+	def set_icon(self,icon_name: str,color: str = Colors.TEXT_SECONDARY) -> None:
+		self._icon_name = icon_name
+		self.setIcon(get_icon(icon_name,color,15))
+class CopyableLabel(QLabel):
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__(parent)
+		self._copy_value = ""
+		self.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.setToolTip("Click to copy")
+		self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+	def set_copy_value(self,value: str) -> None:
+		self._copy_value = value
+		self.setEnabled(bool(value))
+	def mouseReleaseEvent(self,event: QMouseEvent) -> None:
+		super().mouseReleaseEvent(event)
+		if event.button() == Qt.MouseButton.LeftButton and self._copy_value:
+			QGuiApplication.clipboard().setText(self._copy_value)
+			QToolTip.showText(event.globalPosition().toPoint(),"Copied",self)
+class Tile(QFrame):
+	HEIGHT = 54
+	context_menu_requested = Signal(QPoint)
+	def __init__(self,icon_name: str,parent: QWidget | None = None):
+		super().__init__(parent)
+		self.setObjectName("Tile")
+		self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+		self._icon_name = icon_name
+		self._icon = QLabel()
+		self._icon.setFixedSize(26,26)
+		self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+		self._icon.setStyleSheet("background: rgba(255,255,255,0.05);"
+			"border: 1px solid rgba(255,255,255,0.07);"
+			"border-radius: 8px;")
+		self._icon.setPixmap(get_icon(icon_name,Colors.TEXT_PRIMARY,15).pixmap(15,15))
+		self._title = QLabel("")
+		self._title.setObjectName("TileTitle")
+		self._title.setMinimumWidth(0)
+		self._title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+		self._subtitle = QLabel("")
+		self._subtitle.setObjectName("TileSubtitle")
+		self._subtitle.setMinimumWidth(0)
+		self._subtitle.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+		for child in (self._icon,self._title,self._subtitle):
+			self._watch_context_menu(child)
+		self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+		self.customContextMenuRequested.connect(self.context_menu_requested)
+		self._text_col = QVBoxLayout()
+		self._text_col.setContentsMargins(0,0,0,0)
+		self._text_col.setSpacing(0)
+		self._text_col.addWidget(self._title)
+		self._text_col.addWidget(self._subtitle)
+		self._actions = QHBoxLayout()
+		self._actions.setContentsMargins(0,0,0,0)
+		self._actions.setSpacing(2)
+		self._outer = QVBoxLayout(self)
+		self._outer.setContentsMargins(8,5,6,5)
+		self._outer.setSpacing(3)
+		row = QHBoxLayout()
+		row.setContentsMargins(0,0,0,0)
+		row.setSpacing(8)
+		row.addWidget(self._icon)
+		row.addLayout(self._text_col,1)
+		row.addLayout(self._actions)
+		self._outer.addLayout(row)
+		self.setFixedHeight(self.HEIGHT)
+		self._status = "muted"
+		self.setProperty("status",self._status)
+	def title(self,text: str) -> "Tile":
+		self._title.setText(text)
+		return self
+	def subtitle(self,text: str) -> "Tile":
+		self._subtitle.setText(text)
+		return self
+	def set_subtitle_widget(self,widget: QWidget) -> None:
+		self._text_col.removeWidget(self._subtitle)
+		self._subtitle.hide()
+		self._text_col.insertWidget(1,widget)
+		self._watch_context_menu(widget)
+	def icon(self,icon_name: str,color: str | None = None) -> "Tile":
+		self._icon_name = icon_name
+		c = color or Colors.STATUS.get(self._status,Colors.TEXT_PRIMARY)
+		if self._status == "muted" and color is None:
+			c = Colors.TEXT_SECONDARY
+		self._icon.setPixmap(get_icon(icon_name,c,16).pixmap(16,16))
+		return self
+	def action(self,icon_name: str,tooltip: str,callback: Callable[[],None]) -> ActionButton:
+		btn = ActionButton(icon_name,tooltip)
+		btn.clicked.connect(callback)
+		self._watch_context_menu(btn)
+		self._actions.addWidget(btn)
+		return btn
+	def add_detail_widget(self,widget: QWidget) -> None:
+		self._watch_context_menu(widget)
+		self._outer.addWidget(widget)
+		hint_h = widget.sizeHint().height()
+		if hint_h < 0:
+			hint_h = widget.minimumHeight() if widget.minimumHeight() > 0 else widget.height()
+		self.setFixedHeight(self.HEIGHT + hint_h + self._outer.spacing())
+	def _watch_context_menu(self,widget: QWidget) -> None:
+		widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+		widget.customContextMenuRequested.connect(lambda pos,child=widget: self.context_menu_requested.emit(child.mapTo(self,pos)))
+	def set_status(self,status: str) -> "Tile":
+		if status == self._status:return self
+		self._status = status
+		c = Colors.TEXT_SECONDARY if status == "muted" else Colors.STATUS.get(status,Colors.TEXT_PRIMARY)
+		self._icon.setPixmap(get_icon(self._icon_name,c,15).pixmap(15,15))
+		return self
+class Pill(QPushButton):
+	def __init__(self,label: str,status: str = "muted",parent: QWidget | None = None):
+		super().__init__(parent)
+		self.setObjectName("Pill")
+		self.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.setFixedHeight(24)
+		self.setSizePolicy(QSizePolicy.Policy.Fixed,QSizePolicy.Policy.Fixed)
+		self._label = label
+		self._status = status
+		self._stable_width = 0
+		self._apply()
+	def update_state(self,label: str,status: str) -> None:
+		if label == self._label and status == self._status:return
+		self._label = label
+		self._status = status
+		self._apply()
+	def _apply(self) -> None:
+		dot_color = Colors.STATUS.get(self._status,Colors.TEXT_MUTED)
+		self.setIcon(get_icon("dot",dot_color,10))
+		self.setIconSize(QSize(10,10))
+		self.setText(self._label)
+		self.setToolTip(f"{self._label} — {self._status}")
+		self._stable_width = max(self._stable_width,self.sizeHint().width())
+		self.setMinimumWidth(self._stable_width)
+class DragGrip(DragLabel):
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__("",parent)
+		self.setFixedSize(16,22)
+	def paintEvent(self,event) -> None:
+		p = QPainter(self)
+		p.setRenderHint(QPainter.RenderHint.Antialiasing)
+		p.setPen(Qt.PenStyle.NoPen)
+		p.setBrush(QColor(255,255,255,75))
+		cx = self.width() / 2.0
+		cy = self.height() / 2.0
+		for dx in (-2.5,2.5):
+			for dy in (-4.5,0.0,4.5):
+				p.drawEllipse(QRectF(cx + dx - 1.1,cy + dy - 1.1,2.2,2.2))
+class Header(QWidget):
+	pill_bar_context_menu_requested = Signal(QPoint)
+	def __init__(self,parent: QWidget | None = None):
+		super().__init__(parent)
+		self.setFixedHeight(50)
+		self._logo = DragGrip()
+		self._pill_bar = QWidget(self)
+		self._pill_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+		self._pill_bar.setToolTip("Right-click to choose visible pills")
+		self._pill_bar.setAccessibleName("Pill visibility options")
+		self._pill_bar.customContextMenuRequested.connect(lambda pos: self.pill_bar_context_menu_requested.emit(self._pill_bar.mapToGlobal(pos)))
+		self._pills = QHBoxLayout(self._pill_bar)
+		self._pills.setContentsMargins(0,0,0,0)
+		self._pills.setSpacing(6)
+		self._details = QWidget(self)
+		details_layout = QHBoxLayout(self._details)
+		details_layout.setContentsMargins(0,0,0,0)
+		details_layout.setSpacing(8)
+		self._ip_label = CopyableLabel()
+		self._ip_label.setObjectName("TileSubtitle")
+		self._ip_label.setStyleSheet(f"font-size: 10px;font-weight: 600;color: {Colors.TEXT_SECONDARY};")
+		details_layout.addWidget(self._ip_label)
+		self._temperature_group,self._temperature_value = self._make_header_rate(details_layout,"thermometer",Colors.WARNING,"GPU temperature")
+		self._down_group,self._down_rate = self._make_header_rate(details_layout,"download",Colors.SUCCESS,"Download")
+		self._up_group,self._up_rate = self._make_header_rate(details_layout,"upload",Colors.ACCENT,"Upload")
+
+		self._currency_label = CopyableLabel()
+		self._currency_label.setObjectName("TileSubtitle")
+		self._currency_label.setStyleSheet(f"font-size: 10px;font-weight: 600;color: {Colors.TEXT_SECONDARY};")
+		details_layout.addWidget(self._currency_label)
+
+		self._network_rates_visible = False
+		self._temperature_visible = False
+		self._currency_visible = False
+		center = QVBoxLayout()
+		center.setContentsMargins(0,0,0,0)
+		center.setSpacing(2)
+		center.addWidget(self._pill_bar)
+		center.addWidget(self._details)
+		self._chevron = QPushButton()
+		self._chevron.setObjectName("ActionButton")
+		self._chevron.setIcon(get_icon("chevron-down",Colors.TEXT_SECONDARY,14))
+		self._chevron.setIconSize(QSize(14,14))
+		self._chevron.setFixedSize(24,24)
+		self._chevron.setCursor(Qt.CursorShape.PointingHandCursor)
+		self._chevron.setToolTip("Expand dock")
+		self._chevron.setAccessibleName("Expand dock")
+		outer = QHBoxLayout(self)
+		outer.setContentsMargins(8,4,5,3)
+		outer.setSpacing(6)
+		outer.addWidget(self._logo)
+		outer.addLayout(center,1)
+		outer.addWidget(self._chevron)
+	@property
+	def chevron(self) -> QPushButton:return self._chevron
+	def set_ip(self,text: str,copy_value: str = "") -> None:
+		self._ip_label.setText(text)
+		self._ip_label.set_copy_value(copy_value)
+		self._ip_label.setVisible(bool(text))
+		self._update_details_visibility()
+	def set_currency(self,text: str,copy_value: str = "") -> None:
+		self._currency_visible = bool(text)
+		self._currency_label.setText(text)
+		self._currency_label.set_copy_value(copy_value)
+		self._currency_label.setVisible(self._currency_visible)
+		self._update_details_visibility()
+	def set_network_rates(self,rates: tuple[str,str] | None) -> None:
+		self._network_rates_visible = rates is not None
+		if rates is not None:
+			self._down_rate.setText(rates[0])
+			self._up_rate.setText(rates[1])
+		self._down_group.setVisible(self._network_rates_visible)
+		self._up_group.setVisible(self._network_rates_visible)
+		self._update_details_visibility()
+	def set_temperature(self,temperature: str | None) -> None:
+		self._temperature_visible = temperature is not None
+		if temperature is not None:
+			self._temperature_value.setText(temperature)
+		self._temperature_group.setVisible(self._temperature_visible)
+		self._update_details_visibility()
+	def _update_details_visibility(self) -> None:
+		self._details.setVisible(self._network_rates_visible
+			or self._temperature_visible
+			or self._currency_visible
+			or bool(self._ip_label.text()))
+	def _make_header_rate(self,layout: QHBoxLayout,icon: str,color: str,label: str) -> tuple[QWidget,QLabel]:
+		group = QWidget(self._details)
+		group_layout = QHBoxLayout(group)
+		group_layout.setContentsMargins(0,0,0,0)
+		group_layout.setSpacing(4)
+		icon_label = QLabel(group)
+		icon_label.setPixmap(get_icon(icon,color,11).pixmap(11,11))
+		icon_label.setFixedSize(11,11)
+		icon_label.setAccessibleName(label)
+		rate_label = QLabel("--",group)
+		rate_label.setObjectName("TileSubtitle")
+		rate_label.setStyleSheet(f"font-size: 10px;font-weight: 600;color: {Colors.TEXT_SECONDARY};")
+		rate_label.setToolTip(label)
+		group_layout.addWidget(icon_label)
+		group_layout.addWidget(rate_label)
+		layout.addWidget(group)
+		group.setVisible(False)
+		return group,rate_label
+	def add_pill(self) -> Pill:
+		pill = Pill("","muted")
+		self._pills.addWidget(pill)
+		return pill
+---
+.\powerdock\ui\window.py
+---
+from __future__ import annotations
+import logging
+from PySide6.QtCore import (QEasingCurve,QPropertyAnimation,QRect,Qt,QTimer,)
+from PySide6.QtGui import QContextMenuEvent,QGuiApplication
+from PySide6.QtWidgets import (QApplication,QHBoxLayout,QMenu,QScrollArea,QVBoxLayout,QWidget,)
+from ..config import Config
+from ..core.plugin import Plugin,PluginContext
+from .chrome import apply_backdrop
+from .icons import get_icon
+from .theme import Colors,STYLESHEET
+from .widgets import Header,Pill,ResizeHandle,Tile
+log = logging.getLogger(__name__)
+COLLAPSED_HEIGHT = 50
+TILE_GAP = 5
+MIN_EXPANDED_HEIGHT = 130
+DEFAULT_EXPANDED_HEIGHT = 240
+MIN_WIDTH = 320
+DEFAULT_WIDTH = 440
+MAX_WIDTH = 680
+class DockWindow(QWidget):
+	def __init__(self,config: Config):
+		super().__init__(None)
+		self._config = config
+		self._plugins: list[Plugin] = []
+		self._pills: dict[str,Pill] = {}
+		self._tiles: list[Tile] = []
+		self._plugin_tiles: dict[str,Tile] = {}
+		self._active_plugin_id: str | None = None
+		self._expanded = False
+		self._expanded_upward = False
+		self._expanded_height = 0
+		self.setWindowTitle("VPNDock")
+		QApplication.setQuitOnLastWindowClosed(False)
+		self.setWindowFlags(Qt.WindowType.FramelessWindowHint
+			| Qt.WindowType.Tool
+			| Qt.WindowType.WindowStaysOnTopHint)
+		self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True)
+		self.setMinimumSize(MIN_WIDTH,COLLAPSED_HEIGHT)
+		self.setMaximumWidth(MAX_WIDTH)
+		self.setStyleSheet(STYLESHEET)
+		self.setObjectName("Root")
+		self._build_shell()
+		self._restore_geometry()
+		QTimer.singleShot(0,self._apply_backdrop)
+	def contextMenuEvent(self,event: QContextMenuEvent) -> None:
+		m = QMenu(self)
+		m.addAction("Collapse" if self._expanded else "Expand",self._toggle_expanded)
+		m.addSeparator()
+		pills_menu = m.addMenu("Pills")
+		self._add_pill_actions(pills_menu)
+		m.addSeparator()
+		m.addAction("Quit",self.close)
+		m.exec(event.globalPos())
+	def _build_shell(self) -> None:
+		self._header = Header()
+		self._header.chevron.clicked.connect(self._toggle_expanded)
+		self._header.pill_bar_context_menu_requested.connect(self._show_pill_menu)
+		self._tiles_host = QWidget()
+		self._tiles_layout = QVBoxLayout(self._tiles_host)
+		self._tiles_layout.setContentsMargins(6,0,6,6)
+		self._tiles_layout.setSpacing(TILE_GAP)
+		self._scroll = QScrollArea()
+		self._scroll.setWidget(self._tiles_host)
+		self._scroll.setWidgetResizable(True)
+		self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+		self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+		self._scroll.setObjectName("TileScroll")
+		self._scroll.setStyleSheet("QScrollArea,QWidget {background: transparent;}")
+		self._scroll.verticalScrollBar().setSingleStep(30)
+		self._scroll.setVisible(False)
+		self._footer = QWidget()
+		footer = QHBoxLayout(self._footer)
+		footer.setContentsMargins(0,0,5,2)
+		footer.addStretch(1)
+		self._size_grip = ResizeHandle(self._footer)
+		footer.addWidget(self._size_grip)
+		self._footer.setFixedHeight(32)
+		self._footer.setVisible(False)
+		self._root_layout = QVBoxLayout(self)
+		self._root_layout.setContentsMargins(0,0,0,0)
+		self._root_layout.setSpacing(0)
+		self._root_layout.addWidget(self._header)
+		self._root_layout.addWidget(self._scroll)
+		self._root_layout.addWidget(self._footer)
+		self._anim = QPropertyAnimation(self,b"geometry")
+		self._anim.setDuration(180)
+		self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+		self._anim.finished.connect(self._finish_resize_animation)
+	def register_plugin(self,plugin_cls: type[Plugin]) -> None:
+		try:
+			ctx = PluginContext(config=self._config.scoped(plugin_cls.id),window=self,)
+			plugin = plugin_cls(ctx)
+		except Exception:
+			log.exception("plugin %s failed to construct",plugin_cls.id)
+			return
+		try:
+			tile = plugin.create_tile()
+		except Exception:
+			log.exception("plugin %s create_tile failed",plugin_cls.id)
+			try:
+				plugin.dispose()
+			except Exception:
+				pass
+			return
+		self._plugins.append(plugin)
+		self._tiles.append(tile)
+		self._plugin_tiles[plugin.id] = tile
+		self._tiles_layout.addWidget(tile)
+		pill = self._header.add_pill()
+		self._pills[plugin.id] = pill
+		pill.clicked.connect(lambda _checked=False,p=plugin: self._on_pill_click(p))
+		pill.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+		pill.customContextMenuRequested.connect(lambda _pos,p=plugin: self._on_pill_menu(p))
+		tile.context_menu_requested.connect(lambda _pos,p=plugin: self._on_pill_menu(p))
+		plugin.header_changed.connect(self._refresh_pills)
+	def finish_setup(self) -> None:
+		self._refresh_pills()
+		if not self._plugins:
+			log.warning("no plugins loaded")
+		elif self._config.get("window","expanded",default=False):
+			self._expand(animated=False)
+	def _refresh_pills(self) -> None:
+		subtext = ""
+		subtext_value = ""
+		currency_text = ""
+		currency_value = ""
+		network_rates: tuple[str,str] | None = None
+		temperature = None
+		for plugin in self._plugins:
+			pill = self._pills.get(plugin.id)
+			if pill is None:
+				continue
+			label,status = plugin.header_text()
+			pill.update_state(label,status)
+			pill.setVisible(bool(label) and self._pill_enabled(plugin.id))
+			if not subtext:
+				subtext = plugin.header_subtext()
+				if subtext:
+					subtext_value = plugin.header_subtext_value()
+			current_currency = plugin.header_currency()
+			if current_currency:
+				currency_text = current_currency
+				currency_value = plugin.header_currency_value()
+			rates = plugin.header_network_rates()
+			if rates is not None:
+				network_rates = rates
+			current_temperature = plugin.header_gpu_temperature()
+			if current_temperature is not None:
+				temperature = current_temperature
+		self._header.set_ip(subtext,subtext_value)
+		self._header.set_temperature(temperature)
+		self._header.set_network_rates(network_rates)
+		self._header.set_currency(currency_text,currency_value)
+	def _set_pill_enabled(self,plugin_id: str,enabled: bool) -> None:
+		self._config.set(bool(enabled),"window","pills",plugin_id)
+		pill = self._pills.get(plugin_id)
+		if pill is not None:
+			pill.setVisible(bool(pill.text()) and enabled)
+	def _pill_enabled(self,plugin_id: str) -> bool:return self._config.get("window","pills",plugin_id,default=False) is True
+	def _add_pill_actions(self,menu: QMenu) -> None:
+		for plugin in self._plugins:
+			action = menu.addAction(f"Show {plugin.name} pill")
+			action.setCheckable(True)
+			action.setChecked(self._pill_enabled(plugin.id))
+			action.toggled.connect(lambda enabled,plugin_id=plugin.id: self._set_pill_enabled(plugin_id,enabled))
+		menu.setEnabled(bool(self._plugins))
+	def _show_pill_menu(self,global_pos) -> None:
+		menu = QMenu(self)
+		self._add_pill_actions(menu)
+		menu.exec(global_pos)
+	def _show_only_plugin(self,plugin_id: str | None) -> None:
+		self._active_plugin_id = plugin_id
+		for pid,tile in self._plugin_tiles.items():
+			tile.setVisible(plugin_id is None or pid == plugin_id)
+	def _on_pill_click(self,plugin: Plugin) -> None:
+		if self._expanded and self._active_plugin_id == plugin.id:
+			self._collapse(animated=True)
+			return
+		self._show_only_plugin(plugin.id)
+		self._expand(animated=True,force_resize=True)
+	def _on_pill_menu(self,plugin: Plugin) -> None:
+		menu = plugin.menu()
+		if menu is not None:
+			menu.exec(self.cursor().pos())
+	def _toggle_expanded(self) -> None:
+		if self._expanded:
+			self._collapse(animated=True)
+		else:
+			self._show_only_plugin(None)
+			self._expand(animated=True)
+	def _expand(self,animated: bool = True,force_resize: bool = False) -> None:
+		if self._expanded and not force_resize:return
+		self._expanded = True
+		self._header.chevron.setIcon(get_icon("chevron-up",Colors.TEXT_SECONDARY,15))
+		self._header.chevron.setToolTip("Collapse dock")
+		self._header.chevron.setAccessibleName("Collapse dock")
+		self._scroll.setVisible(True)
+		self._footer.setVisible(True)
+		visible_tiles = [t for t in self._tiles if not t.isHidden()]
+		content_h = (COLLAPSED_HEIGHT
+			+ sum(t.height() for t in visible_tiles)
+			+ max(0,len(visible_tiles) - 1) * TILE_GAP
+			+ 6
+			+ self._footer.height())
+		area = self._screen_work_area()
+		if self._active_plugin_id is not None:
+			desired = max(120,content_h)
+		else:
+			desired = max(MIN_EXPANDED_HEIGHT,self._expanded_height or content_h)
+		space_below = area.bottom() - self.y() + 1
+		space_above = (self.y() + self.height()) - area.top()
+		if space_below < desired and space_above > space_below:
+			self._expanded_upward = True
+			self._set_layout_order(upward=True)
+			target = min(desired,max(COLLAPSED_HEIGHT,space_above))
+			target_y = (self.y() + self.height()) - target
+		else:
+			self._expanded_upward = False
+			self._set_layout_order(upward=False)
+			target = min(desired,max(COLLAPSED_HEIGHT,space_below))
+			target_y = self.y()
+		self._expanded_height = target
+		self._animate_height(target,animated,target_y=target_y)
+	def _collapse(self,animated: bool = True) -> None:
+		if not self._expanded:return
+		self._expanded = False
+		self.setMinimumHeight(COLLAPSED_HEIGHT)
+		self._header.chevron.setIcon(get_icon("chevron-down",Colors.TEXT_SECONDARY,15))
+		self._header.chevron.setToolTip("Expand dock")
+		self._header.chevron.setAccessibleName("Expand dock")
+		self._size_grip.setVisible(False)
+		target_y = (self.y() + self.height() - COLLAPSED_HEIGHT) if self._expanded_upward else self.y()
+		self._animate_height(COLLAPSED_HEIGHT,animated,target_y=target_y)
+	def _set_layout_order(self,upward: bool) -> None:
+		for w in (self._header,self._scroll,self._footer):
+			self._root_layout.removeWidget(w)
+		order = (self._footer,self._scroll,self._header) if upward else (self._header,self._scroll,self._footer)
+		for w in order:
+			self._root_layout.addWidget(w)
+		self._tiles_layout.setContentsMargins(6,6,6,0) if upward else self._tiles_layout.setContentsMargins(6,0,6,6)
+		self._size_grip.set_upward(upward)
+	def _animate_height(self,target_height: int,animated: bool,target_y: int | None = None) -> None:
+		self._anim.stop()
+		y = self.y() if target_y is None else target_y
+		target = QRect(self.x(),y,self.width(),target_height)
+		if not animated:
+			self.setGeometry(target)
+			self._finish_resize_animation()
+			return
+		self._anim.setStartValue(self.geometry())
+		self._anim.setEndValue(target)
+		self._anim.start()
+	def _finish_resize_animation(self) -> None:
+		if self._expanded:
+			self.setMinimumHeight(min(MIN_EXPANDED_HEIGHT,self.height()))
+			self._size_grip.setVisible(True)
+		else:
+			self._scroll.hide()
+			self._footer.hide()
+	def _restore_geometry(self) -> None:
+		geom = self._config.get("window","geometry",default=None)
+		if isinstance(geom,list) and len(geom) == 4:
+			try:
+				x,y,w,h = (int(value) for value in geom)
+			except (TypeError,ValueError,OverflowError):
+				self._place_default()
+				return
+			self.move(x,y)
+			self.resize(max(MIN_WIDTH,min(MAX_WIDTH,w)),COLLAPSED_HEIGHT)
+			if h >= MIN_EXPANDED_HEIGHT:
+				self._expanded_height = h
+			return
+		self._place_default()
+	def _place_default(self) -> None:
+		screen = QGuiApplication.primaryScreen()
+		if screen is None:return
+		area = screen.availableGeometry()
+		self.move(area.left() + 40,area.top() + 40)
+		self.resize(DEFAULT_WIDTH,COLLAPSED_HEIGHT)
+	def _screen_work_area(self):
+		screen = QGuiApplication.screenAt(self.frameGeometry().center())
+		if screen is None:
+			screen = QGuiApplication.primaryScreen()
+		return screen.availableGeometry()
+	def moveEvent(self,event) -> None:
+		super().moveEvent(event)
+		self._save_geometry()
+	def resizeEvent(self,event) -> None:
+		super().resizeEvent(event)
+		if self._expanded:
+			self._expanded_height = self.height()
+			self._save_geometry()
+	def _save_geometry(self) -> None:
+		height = self._expanded_height or DEFAULT_EXPANDED_HEIGHT
+		self._config.set([self.x(),self.y(),self.width(),height],"window","geometry",)
+	def closeEvent(self,event) -> None:
+		self._save_geometry()
+		self._config.set("window","expanded",self._expanded)
+		self._config.save()
+		for plugin in self._plugins:
+			try:
+				plugin.dispose()
+			except Exception:
+				log.exception("dispose failed for %s",plugin.id)
+		super().closeEvent(event)
+		QApplication.quit()
+	def _apply_backdrop(self) -> None:
+		style = apply_backdrop(self,style="auto")
+		log.debug("backdrop=%s",style)
+---
+.\tests\test_currency_converter.py
+---
+import unittest
+from decimal import Decimal
+from powerdock.plugins.currency.converter import (format_conversion,format_converted_value,parse_currencies,parse_rate,)
+class CurrencyConverterTests(unittest.TestCase):
+	def test_format_conversion_and_copied_value(self):
+		display = format_conversion(1250,"USD","BDT",121.23)
+		copied = format_converted_value(1250,"BDT",121.23)
+		self.assertEqual(display,"1,250.0 USD → 151,537.5 BDT")
+		self.assertEqual(copied,"151,537.5 BDT")
+	def test_conversion_is_limited_to_one_decimal_place(self):
+		display = format_conversion(0.001,"BTC","ETH",0.05)
+		self.assertEqual(display,"0.0 BTC → 0.0 ETH")
+	def test_rounding_avoids_float_artifacts(self):
+		display = format_converted_value(Decimal("0.3"),"BDT",Decimal("34916.000000000003"))
+		self.assertEqual(display,"10,474.8 BDT")
+	def test_parse_rate_rejects_missing_or_invalid_values(self):
+		with self.assertRaisesRegex(ValueError,"missing EUR"):
+			parse_rate({"base": "USD","quote": "USD","rate": 1},"USD","EUR")
+		with self.assertRaisesRegex(ValueError,"invalid"):
+			parse_rate({"base": "USD","quote": "EUR","rate": float("inf")},"USD","EUR",)
+	def test_parse_rate_returns_numeric_exchange_rate(self):
+		self.assertEqual(parse_rate({"base": "USD","quote": "BDT","rate": 121.23},"USD","BDT"),Decimal("121.23"),)
+	def test_parse_currency_list_uses_api_data_for_fiat_and_crypto(self):
+		currencies = parse_currencies([{"iso_code": "BDT","name": "Bangladeshi Taka","type": "currency"},{"iso_code": "BTC","name": "Bitcoin","type": "crypto"},{"iso_code": "ETH","name": "Ethereum","type": "crypto"},{"iso_code": "XAU","name": "Gold","type": "metal"},])
+		self.assertEqual(currencies["BDT"],"Bangladeshi Taka")
+		self.assertEqual(currencies["BTC"],"Bitcoin")
+		self.assertEqual(currencies["ETH"],"Ethereum")
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_currency_header.py
+---
+import unittest
+from decimal import Decimal
+from types import SimpleNamespace
+from powerdock.plugins.currency.plugin import CurrencyPlugin
+class CurrencyHeaderTests(unittest.TestCase):
+	def test_header_is_empty_when_no_conversion_values_are_configured(self):
+		plugin = SimpleNamespace(_result="",_source="",_target="",_amount=None,_currency_list_error="",_currencies={},)
+		self.assertEqual(CurrencyPlugin.header_currency(plugin),"")
+	def test_header_keeps_setup_status_when_a_value_is_configured(self):
+		plugin = SimpleNamespace(_result="",_source="USD",_target="",_amount=Decimal("10"),_currency_list_error="",_currencies={},)
+		self.assertEqual(CurrencyPlugin.header_currency(plugin),"Select currencies")
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_display_control.py
+---
+import unittest
+from fractions import Fraction
+from types import SimpleNamespace
+from unittest.mock import call,patch
+from PySide6.QtCore import QEvent,QObject
+from powerdock.plugins.display.plugin import (ALT_VKS,CTRL_VKS,HOTKEY_VKS,DisplayPlugin,DisplayRequest,)
+from powerdock.plugins.display.control import (_parse_edid_monitor_name,monitor_names,scale_monitors,scale_pair,set_monitor_value,)
+class FakeMonitor:
+	def __init__(self,brightness,contrast,description="Generic PnP Monitor",model="Test display",):
+		self.brightness = brightness
+		self.contrast = contrast
+		self.vcp = SimpleNamespace(description=description)
+		self.model = model
+	def __enter__(self):return self
+	def __exit__(self,*_args):return False
+	def get_luminance(self):return self.brightness
+	def set_luminance(self,value):
+		self.brightness = value
+	def get_contrast(self):return self.contrast
+	def set_contrast(self,value):
+		self.contrast = value
+	def get_vcp_capabilities(self):return {"model": self.model}
+class FakeVCPError(Exception):
+	pass
+class FailedBrightnessMonitor(FakeMonitor):
+	def get_luminance(self):
+		raise FakeVCPError("DDC/CI checksum mismatch")
+class DisplayControlTests(unittest.TestCase):
+	def test_linked_hotkeys_use_windows_virtual_key_codes(self):
+		self.assertEqual(HOTKEY_VKS,{120: -1,121: 1},)
+		self.assertEqual(CTRL_VKS,{17,162,163})
+		self.assertEqual(ALT_VKS,{18,164,165})
+	def test_hotkey_press_cooldown_limits_repeats_and_release_clears_keys(self):
+		plugin = DisplayPlugin.__new__(DisplayPlugin)
+		plugin._pressed_vks = set()
+		plugin._last_hotkey_at = 0.0
+		with (patch("powerdock.plugins.display.plugin.time.monotonic",side_effect=(1.0,1.06,1.09),),patch.object(DisplayPlugin,"_queue_action") as queue_action,):
+			plugin._on_press(SimpleNamespace(vk=162))
+			plugin._on_press(SimpleNamespace(vk=164))
+			f10 = SimpleNamespace(vk=121)
+			plugin._on_press(f10)
+			plugin._on_press(f10)
+			plugin._on_press(SimpleNamespace(vk=120))
+			self.assertEqual(queue_action.call_args_list,[call(DisplayRequest("scale",value=1)),call(DisplayRequest("scale",value=-1)),],)
+		plugin._on_release(SimpleNamespace(vk=162))
+		plugin._on_release(SimpleNamespace(vk=164))
+		plugin._on_release(SimpleNamespace(vk=120))
+		self.assertEqual(plugin._pressed_vks,{121})
+		plugin._on_release(f10)
+		self.assertFalse(plugin._pressed_vks)
+	def test_extract_vk_supports_key_code_values(self):
+		self.assertEqual(DisplayPlugin._extract_vk(SimpleNamespace(value=SimpleNamespace(vk=120))),120,)
+		self.assertIsNone(DisplayPlugin._extract_vk(object()))
+	def test_window_deactivation_clears_pressed_virtual_keys(self):
+		plugin = DisplayPlugin.__new__(DisplayPlugin)
+		QObject.__init__(plugin)
+		window = QObject()
+		plugin.ctx = SimpleNamespace(window=window)
+		plugin._pressed_vks = {162,164}
+		consumed = DisplayPlugin.eventFilter(plugin,window,QEvent(QEvent.Type.WindowDeactivate))
+		self.assertFalse(consumed)
+		self.assertFalse(plugin._pressed_vks)
+	def test_manual_slider_sets_one_selected_control_and_clamps(self):
+		monitors = [FakeMonitor(2,98),FakeMonitor(40,50)]
+		value = set_monitor_value(monitors,1,"brightness",110)
+		self.assertEqual(value,100)
+		self.assertEqual([monitor.brightness for monitor in monitors],[2,100])
+		self.assertEqual([monitor.contrast for monitor in monitors],[98,50])
+	def test_linked_scale_is_proportional_and_changes_both_values(self):
+		monitors = [FakeMonitor(40,20),FakeMonitor(50,25)]
+		result = scale_monitors(monitors,[1],1)
+		self.assertEqual(result.updated,{1: (55,28)})
+		self.assertEqual(result.errors,{})
+		self.assertEqual((monitors[0].brightness,monitors[0].contrast),(40,20))
+		self.assertEqual((monitors[1].brightness,monitors[1].contrast),(55,28))
+	def test_linked_scale_skips_a_monitor_with_a_vcp_read_error(self):
+		monitors = [FailedBrightnessMonitor(40,20),FakeMonitor(50,25),]
+		result = scale_monitors(monitors,[0,1],1,recoverable_errors=(FakeVCPError,))
+		self.assertEqual(result.updated,{1: (55,28)})
+		self.assertEqual(result.errors,{0: "DDC/CI checksum mismatch"})
+		self.assertEqual((monitors[1].brightness,monitors[1].contrast),(55,28))
+	def test_linked_scale_uses_fixed_brightness_points_and_preserves_ratio(self):
+		self.assertEqual(scale_pair(5,2,1),(10,4))
+		self.assertEqual(scale_pair(10,4,-1),(5,2))
+		self.assertEqual(scale_pair(40,20,1),(45,23))
+		self.assertEqual(scale_pair(0,0,1),(5,0))
+		self.assertEqual(scale_pair(100,50,1),(100,50))
+		self.assertEqual(scale_pair(1,1,-1),(0,0))
+	def test_linked_scale_keeps_the_initial_ratio_over_repeated_steps(self):
+		monitors = [FakeMonitor(40,20)]
+		ratios: dict[int,Fraction] = {}
+		for _ in range(12):
+			result = scale_monitors(monitors,[0],1,ratios)
+		self.assertEqual(result.updated,{0: (100,50)})
+		self.assertEqual((monitors[0].brightness,monitors[0].contrast),(100,50))
+	def test_monitor_names_include_indices_for_duplicate_models(self):
+		monitors = [FakeMonitor(50,50,model="Same model"),FakeMonitor(50,50,model="Same model"),]
+		with patch("powerdock.plugins.display.control._windows_edid_model_names",return_value=[None,None],):
+			self.assertEqual(monitor_names(monitors),["Same model · 1","Same model · 2"],)
+	def test_monitor_names_prefer_ddc_model_and_fall_back_to_windows_description(self):
+		monitors = [FakeMonitor(50,50,model="GIGABYTE M27Q"),FakeMonitor(50,50,description="Generic PnP Monitor",model=""),]
+		with patch("powerdock.plugins.display.control._windows_edid_model_names",return_value=[None,None],):
+			self.assertEqual(monitor_names(monitors),["GIGABYTE M27Q · 1","Generic PnP Monitor · 2"],)
+	def test_monitor_names_prefer_name_with_known_brand(self):
+		monitors = [FakeMonitor(50,50,description="AOC 24G2",model="24G2",)]
+		with patch("powerdock.plugins.display.control._windows_edid_model_names",return_value=[None],):
+			self.assertEqual(monitor_names(monitors),["AOC 24G2 · 1"])
+	def test_monitor_names_include_edid_model_after_detected_brand(self):
+		monitors = [FakeMonitor(50,50,description="GIGABYTE",model="GIGABYTE",)]
+		with patch("powerdock.plugins.display.control._windows_edid_model_names",return_value=["M27Q2"],):
+			self.assertEqual(monitor_names(monitors),["GIGABYTE M27Q2 · 1"])
+	def test_edid_parser_reads_monitor_name_descriptor(self):
+		edid = bytearray(128)
+		name_descriptor = b"\x00\x00\x00\xfc\x00M27Q2\n"
+		edid[54:72] = name_descriptor.ljust(18,b"\x00")
+		self.assertEqual(_parse_edid_monitor_name(bytes(edid)),"M27Q2")
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_gpu_monitor.py
+---
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from powerdock.plugins.gpu.monitor import GpuMonitor
+class GpuMonitorTests(unittest.TestCase):
+	def test_snapshot_and_merge_include_supported_gpu_temperatures(self):
+		class FakeNvml:
+			NVML_TEMPERATURE_GPU = 0
+			NVML_ERROR_NOT_SUPPORTED = 3
+			class NVMLError(Exception):
+				def __init__(self,value):
+					super().__init__(value)
+					self.value = value
+			@staticmethod
+			def nvmlInit():
+				pass
+			@staticmethod
+			def nvmlDeviceGetCount():return 3
+			@staticmethod
+			def nvmlDeviceGetHandleByIndex(index):return index
+			@staticmethod
+			def nvmlDeviceGetMemoryInfo(handle):return SimpleNamespace(used=1024**3,total=4 * 1024**3)
+			@staticmethod
+			def nvmlDeviceGetUtilizationRates(handle):return SimpleNamespace(gpu=20)
+			@staticmethod
+			def nvmlDeviceGetTemperature(handle,sensor):
+				if handle == 1:
+					raise FakeNvml.NVMLError(FakeNvml.NVML_ERROR_NOT_SUPPORTED)
+				return 60 + handle * 5
+			@staticmethod
+			def nvmlDeviceGetName(handle):return f"GPU {handle}"
+		with patch.dict(sys.modules,{"pynvml": FakeNvml}):
+			monitor = GpuMonitor()
+			snapshots = monitor.snapshot()
+			merged = monitor.merged(snapshots)
+		self.assertEqual([snapshot["temperature_c"] for snapshot in snapshots],[60,None,70],)
+		self.assertIsNotNone(merged)
+		self.assertEqual(merged["temperature_c"],70)
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_obs_controller.py
+---
+import unittest
+from powerdock.plugins.obs.controller import ObsController
+class ObsControllerTests(unittest.TestCase):
+	def test_updated_settings_invalidate_existing_connection(self):
+		controller = ObsController("old-host",4455,"old-password")
+		controller._ws = object()
+		controller.update_connection_settings("new-host",4456,"new-password")
+		self.assertEqual(controller.host,"new-host")
+		self.assertEqual(controller.port,4456)
+		self.assertEqual(controller.password,"new-password")
+		self.assertIsNone(controller._ws)
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_pill_visibility.py
+---
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtWidgets import QApplication
+from powerdock.config import Config
+from powerdock.ui.window import DockWindow
+from powerdock.ui.widgets import Header
+_APP = QApplication.instance() or QApplication([])
+class PillVisibilityTests(unittest.TestCase):
+	def test_empty_pill_bar_emits_context_menu_request(self):
+		header = Header()
+		header.resize(320,50)
+		pill = header.add_pill()
+		pill.update_state("VPN off","warning")
+		header.show()
+		_APP.processEvents()
+		self.assertGreater(header._pill_bar.width(),0)
+		self.assertLess(pill.width(),header._pill_bar.width())
+		requests = []
+		header.pill_bar_context_menu_requested.connect(requests.append)
+		event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse,QPoint(5,5),QPoint(25,25),)
+		QApplication.sendEvent(header._pill_bar,event)
+		self.assertEqual(len(requests),1)
+		header.close()
+	def test_pills_are_disabled_by_default_and_can_be_toggled(self):
+		with tempfile.TemporaryDirectory() as temp_dir:
+			config = Config(Path(temp_dir) / "config.json")
+			pill = SimpleNamespace(text=lambda: "GPU",visible=None)
+			pill.setVisible = lambda visible: setattr(pill,"visible",visible)
+			window = SimpleNamespace(_config=config,_pills={"gpu": pill},)
+			self.assertFalse(DockWindow._pill_enabled(window,"gpu"))
+			DockWindow._set_pill_enabled(window,"gpu",True)
+			self.assertTrue(DockWindow._pill_enabled(window,"gpu"))
+			self.assertTrue(pill.visible)
+			DockWindow._set_pill_enabled(window,"gpu",False)
+			self.assertFalse(DockWindow._pill_enabled(window,"gpu"))
+			self.assertFalse(pill.visible)
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_system_monitor.py
+---
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from powerdock.plugins.system.monitor import SystemMonitor
+from powerdock.plugins.system.plugin import SystemPlugin
+class SystemMonitorTests(unittest.TestCase):
+	def test_system_header_contains_cpu_and_ram_without_network_rates(self):
+		plugin = SimpleNamespace(_last_snap={"cpu_percent": 20,"ram_used_gb": 8.0,"ram_total_gb": 16.0,"net_down_bps": 1024,"net_up_bps": 2048,})
+		label,_ = SystemPlugin.header_text(plugin)
+		self.assertEqual(label,"CPU \u200720% · RAM \u2007\u20078.0/\u2007\u200716G",)
+	def test_network_rates_smooth_spikes_and_decay(self):
+		counters = iter([SimpleNamespace(bytes_recv=0,bytes_sent=0),SimpleNamespace(bytes_recv=2000,bytes_sent=1000),SimpleNamespace(bytes_recv=2000,bytes_sent=1000),])
+		psutil = SimpleNamespace(cpu_percent=lambda interval=None: 0,net_io_counters=lambda: next(counters),virtual_memory=lambda: SimpleNamespace(used=0,total=1,percent=0),)
+		with (patch.dict(sys.modules,{"psutil": psutil}),patch("powerdock.plugins.system.monitor.time.monotonic",side_effect=[0,2,4]),):
+			monitor = SystemMonitor()
+			spike = monitor.snapshot()
+			quiet = monitor.snapshot()
+		self.assertIsNotNone(spike)
+		self.assertIsNotNone(quiet)
+		self.assertGreater(spike["net_down_bps"],0)
+		self.assertLess(spike["net_down_bps"],1000)
+		self.assertGreater(quiet["net_down_bps"],0)
+		self.assertLess(quiet["net_down_bps"],spike["net_down_bps"])
+		self.assertGreater(quiet["net_up_bps"],0)
+		self.assertLess(quiet["net_up_bps"],spike["net_up_bps"])
+if __name__ == "__main__":
+	unittest.main()
+---
+.\tests\test_vpn_plugin.py
+---
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
+from powerdock.plugins.vpn.plugin import VpnPlugin
+class VpnPluginTests(unittest.TestCase):
+	@staticmethod
+	def make_plugin(profile,status):
+		plugin = VpnPlugin.__new__(VpnPlugin)
+		plugin._profile_combo = SimpleNamespace(currentData=lambda: profile)
+		plugin._status = status
+		plugin._active_ovpn_profile = ""
+		plugin._controller = SimpleNamespace(warp_connect=Mock(),warp_disconnect=Mock(),openvpn_connect=Mock(),openvpn_disconnect_all=Mock(),)
+		return plugin
+	def test_primary_action_connects_selected_warp_profile(self):
+		plugin = self.make_plugin(("warp",""),{"warp": "Disconnected"})
+		with patch.object(VpnPlugin,"_run_async") as run_async:
+			plugin.primary_action()
+		run_async.assert_called_once_with(plugin._controller.warp_connect,"WARP connect requested",)
+	def test_primary_action_connects_selected_openvpn_profile(self):
+		plugin = self.make_plugin(("ovpn","Work"),{"openvpn": "Disconnected"})
+		with patch.object(VpnPlugin,"_run_async") as run_async:
+			plugin.primary_action()
+			run_async.call_args.args[0]()
+		self.assertEqual(plugin._active_ovpn_profile,"Work")
+		plugin._controller.openvpn_connect.assert_called_once_with("Work")
+	def test_primary_action_disconnects_selected_warp_profile(self):
+		plugin = self.make_plugin(("warp",""),{"warp": "Connected"})
+		with patch.object(VpnPlugin,"_run_async") as run_async:
+			plugin.primary_action()
+		run_async.assert_called_once_with(plugin._controller.warp_disconnect,"WARP disconnect requested",)
+	def test_primary_action_disconnects_only_the_selected_connected_service(self):
+		plugin = self.make_plugin(("ovpn","Work"),{"warp": "Connected","openvpn": "Connected","openvpn_profile": "Work"},)
+		with patch.object(VpnPlugin,"_run_async") as run_async:
+			plugin.primary_action()
+		run_async.assert_called_once_with(plugin._controller.openvpn_disconnect_all,"OpenVPN disconnect requested",)
+if __name__ == "__main__":
+	unittest.main()
+---

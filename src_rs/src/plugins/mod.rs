@@ -1,0 +1,30 @@
+pub mod currency;
+pub mod display;
+pub mod gpu;
+pub mod obs;
+pub mod system;
+pub mod vpn;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::config::Config;
+use crate::plugin::Plugin;
+use gpui::FocusHandle;
+
+pub fn all(
+    config: Rc<RefCell<Config>>,
+    runtime: &tokio::runtime::Handle,
+    focus_handle: FocusHandle,
+) -> Vec<Box<dyn Plugin>> {
+    let mut plugins: Vec<Box<dyn Plugin>> = vec![
+        Box::new(vpn::VpnPlugin::new()),
+        Box::new(gpu::GpuPlugin::new(config.clone())),
+        Box::new(system::SystemPlugin::new()),
+        Box::new(obs::ObsPlugin::new(config.clone(), runtime)),
+        Box::new(currency::CurrencyPlugin::new(config.clone(), focus_handle)),
+        Box::new(display::DisplayPlugin::new()),
+    ];
+    plugins.sort_by_key(|plugin| (plugin.priority(), plugin.id()));
+    plugins
+}

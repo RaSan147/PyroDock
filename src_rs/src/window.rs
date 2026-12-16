@@ -1,0 +1,1152 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, PlatformDisplay, Point, SharedString, Subscription, Window, WindowBackgroundAppearance,
+    WindowControlArea, div, point, px, rgb, size, svg,
+};
+use serde_json::Value;
+
+use crate::chrome;
+use crate::config::Config;
+use crate::icons::icon_path;
+use crate::plugin::{Header, MenuEntry, Plugin, Status, rjust_figure};
+use crate::theme::{color, font, radius};
+use crate::widgets::{self, icon_box};
+
+pub const COLLAPSED_HEIGHT: f32 = 50.0;
+const TILE_GAP: f32 = 5.0;
+const MIN_EXPANDED_HEIGHT: f32 = 130.0;
+const MIN_WIDTH: f32 = 320.0;
+const DEFAULT_WIDTH: f32 = 440.0;
+const MAX_WIDTH: f32 = 680.0;
+const FOOTER_HEIGHT: f32 = 32.0;
+const TILE_BASE_HEIGHT: f32 = 54.0;
+
+#[derive(Clone)]
+enum MenuCommand {
+    Plugin(&'static str, &'static str),
+    TogglePill(&'static str),
+    ToggleExpand,
+    Quit,
+}
+
+#[derive(Clone)]
+struct ContextMenuItem {
+    label: String,
+    command: Option<MenuCommand>,
+    separator: bool,
+    disabled: bool,
+}
+
+impl ContextMenuItem {
+    fn action(label: impl Into<String>, command: MenuCommand) -> Self {
+        Self {
+            label: label.into(),
+            command: Some(command),
+            separator: false,
+            disabled: false,
+        }
+    }
+
+    fn separator() -> Self {
+        Self {
+            label: String::new(),
+            command: None,
+            separator: true,
+            disabled: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ContextMenu {
+    position: Point<Pixels>,
+    items: Vec<ContextMenuItem>,
+}
+
+struct ResizeDrag {
+    start: Point<Pixels>,
+    start_bounds: Bounds<Pixels>,
+    upward: bool,
+    max_height: f32,
+}
+
+pub struct DockView {
+    config: Rc<RefCell<Config>>,
+    plugins: Vec<Box<dyn Plugin>>,
+    expanded: bool,
+    expanded_upward: bool,
+    expanded_height: f32,
+    active_plugin: Option<&'static str>,
+    context_menu: Option<ContextMenu>,
+    resize_drag: Option<ResizeDrag>,
+    subscriptions: Vec<Subscription>,
+    pending_initial_expand: bool,
+    hotkey_queue: Arc<Mutex<Vec<i32>>>,
+}
+
+pub fn restore_geometry(config: &Config, cx: &App) -> (Bounds<Pixels>, f32) {
+    let primary = cx.primary_display();
+    let default_area = primary
+        .as_ref()
+        .map(|display| display.visible_bounds())
+        .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.))));
+    let default_bounds = Bounds::new(
+        default_area.origin + point(px(40.), px(40.)),
+        size(px(DEFAULT_WIDTH), px(COLLAPSED_HEIGHT)),
+    );
+
+    let saved = config.get(&["window", "geometry"]).and_then(Value::as_array);
+    let Some(saved) = saved.filter(|array| array.len() == 4) else {
+        return (default_bounds, 0.0);
+    };
+    let numbers: Vec<f32> = saved
+        .iter()
+        .filter_map(|value| value.as_f64().map(|n| n as f32))
+        .collect();
+    if numbers.len() != 4 {
+        return (default_bounds, 0.0);
+    }
+    let (x, y, width, height) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+    let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+    let expanded_height = if height >= MIN_EXPANDED_HEIGHT {
+        height
+    } else {
+        0.0
+    };
+    let center = point(px(x + width / 2.0), px(y + COLLAPSED_HEIGHT / 2.0));
+    let visible = cx.displays().iter().any(|display| {
+        let area = display.visible_bounds();
+        let left = f32::from(area.origin.x);
+        let top = f32::from(area.origin.y);
+        let right = left + f32::from(area.size.width);
+        let bottom = top + f32::from(area.size.height);
+        let cx = f32::from(center.x);
+        let cy = f32::from(center.y);
+        cx >= left && cx < right && cy >= top && cy < bottom
+    });
+    if !visible {
+        return (default_bounds, 0.0);
+    }
+    (
+        Bounds::new(
+            point(px(x), px(y)),
+            size(px(width), px(COLLAPSED_HEIGHT)),
+        ),
+        expanded_height,
+    )
+}
+
+impl DockView {
+    pub fn new(
+        cx: &mut Context<Self>,
+        config: Rc<RefCell<Config>>,
+        plugins: Vec<Box<dyn Plugin>>,
+        expanded_height: f32,
+        hotkey_queue: Arc<Mutex<Vec<i32>>>,
+    ) -> Self {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let hotkey_state = Arc::clone(&hotkey_queue);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                let directions: Vec<i32> = match hotkey_state.lock() {
+                    Ok(mut queue) => std::mem::take(&mut *queue),
+                    Err(_) => break,
+                };
+                if directions.is_empty() {
+                    continue;
+                }
+                let updated = this.update(cx, |this, cx| {
+                    let Some(plugin) = this
+                        .plugins
+                        .iter_mut()
+                        .find(|plugin| plugin.id() == "display")
+                    else {
+                        return;
+                    };
+                    for direction in directions {
+                        plugin.perform(if direction > 0 { "scale_up" } else { "scale_down" }, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            config,
+            plugins,
+            expanded: false,
+            expanded_upward: false,
+            expanded_height,
+            active_plugin: None,
+            context_menu: None,
+            resize_drag: None,
+            subscriptions: Vec::new(),
+            pending_initial_expand: false,
+            hotkey_queue,
+        }
+    }
+
+    pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds_subscription = cx.observe_window_bounds(window, |this, window, _cx| {
+            this.remember_geometry(window);
+        });
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.context_menu = None;
+                this.collapse(window, cx);
+            }
+        });
+        self.subscriptions.push(bounds_subscription);
+        self.subscriptions.push(activation_subscription);
+
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_window, cx| {
+            weak.update(cx, |this, cx| {
+                this.save_config();
+                this.dispose();
+                cx.notify();
+            })
+            .ok();
+            true
+        });
+
+        let start_expanded = self
+            .config
+            .borrow()
+            .get_bool(&["window", "expanded"])
+            .unwrap_or(false);
+        if start_expanded && !self.plugins.is_empty() {
+            self.pending_initial_expand = true;
+            cx.notify();
+        }
+    }
+
+    pub fn plugin_action(
+        &mut self,
+        plugin_id: &'static str,
+        action: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
+            plugin.perform(action, cx);
+        }
+        self.save_config();
+        cx.notify();
+    }
+
+    fn remember_geometry(&mut self, window: &Window) {
+        let bounds = window.bounds();
+        let x = f64::from(f32::from(bounds.origin.x));
+        let y = f64::from(f32::from(bounds.origin.y));
+        let width = f64::from(f32::from(bounds.size.width));
+        let height = f64::from(if self.expanded_height > 0.0 {
+            self.expanded_height
+        } else {
+            f32::from(bounds.size.height)
+        });
+        let mut config = self.config.borrow_mut();
+        config.set(
+            &["window", "geometry"],
+            Value::Array(vec![
+                Value::from(x),
+                Value::from(y),
+                Value::from(width),
+                Value::from(height),
+            ]),
+        );
+        let _ = config.save();
+    }
+
+    fn save_config(&mut self) {
+        {
+            let mut config = self.config.borrow_mut();
+            config.set(
+                &["window", "expanded"],
+                Value::Bool(self.expanded),
+            );
+            let _ = config.save();
+        }
+    }
+
+    fn dispose(&mut self) {
+        for plugin in self.plugins.iter_mut() {
+            plugin.dispose();
+        }
+    }
+
+    fn pill_enabled(&self, plugin_id: &str) -> bool {
+        self.config
+            .borrow()
+            .get_bool(&["window", "pills", plugin_id])
+            .unwrap_or(false)
+    }
+
+    fn set_pill_enabled(&mut self, plugin_id: &str, enabled: bool) {
+        self.config.borrow_mut().set(
+            &["window", "pills", plugin_id],
+            Value::Bool(enabled),
+        );
+        self.save_config();
+    }
+
+    fn tile_height(plugin: &dyn Plugin) -> f32 {
+        TILE_BASE_HEIGHT + plugin.detail_height()
+    }
+
+    fn content_height_for(&self, active: Option<&'static str>) -> f32 {
+        let mut total = 0.0;
+        let mut count = 0;
+        for plugin in &self.plugins {
+            if let Some(id) = active {
+                if plugin.id() != id {
+                    continue;
+                }
+            }
+            total += Self::tile_height(plugin.as_ref());
+            count += 1;
+        }
+        if count > 1 {
+            total += (count - 1) as f32 * TILE_GAP;
+        }
+        COLLAPSED_HEIGHT + total + 6.0 + FOOTER_HEIGHT
+    }
+
+    fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.plugins.is_empty() {
+            return;
+        }
+        let bounds = window.bounds();
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        let content = self.content_height_for(self.active_plugin);
+        let desired = if self.active_plugin.is_some() {
+            content.max(120.0)
+        } else if self.expanded_height > 0.0 {
+            self.expanded_height.max(MIN_EXPANDED_HEIGHT)
+        } else {
+            content.max(MIN_EXPANDED_HEIGHT)
+        };
+        let area = window
+            .display(cx)
+            .or_else(|| cx.primary_display())
+            .map(|display| display.visible_bounds())
+            .unwrap_or(bounds);
+        let area_top = f32::from(area.origin.y);
+        let area_bottom = area_top + f32::from(area.size.height);
+        let space_below = area_bottom - y;
+        let space_above = (y + height) - area_top;
+        let (upward, target, target_y) = if space_below < desired && space_above > space_below {
+            let target = desired.min(space_above.max(COLLAPSED_HEIGHT));
+            (true, target, (y + height) - target)
+        } else {
+            let target = desired.min(space_below.max(COLLAPSED_HEIGHT));
+            (false, target, y)
+        };
+        self.expanded = true;
+        self.expanded_upward = upward;
+        self.expanded_height = target;
+        chrome::set_window_rect(
+            window,
+            Bounds::new(
+                point(px(x), px(target_y)),
+                size(px(width), px(target)),
+            ),
+        );
+        cx.notify();
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.expanded {
+            return;
+        }
+        let bounds = window.bounds();
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        let target_y = if self.expanded_upward {
+            y + height - COLLAPSED_HEIGHT
+        } else {
+            y
+        };
+        self.expanded = false;
+        self.resize_drag = None;
+        chrome::set_window_rect(
+            window,
+            Bounds::new(
+                point(px(x), px(target_y)),
+                size(px(width), px(COLLAPSED_HEIGHT)),
+            ),
+        );
+        cx.notify();
+    }
+
+    fn toggle_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.expanded {
+            self.collapse(window, cx);
+        } else {
+            self.active_plugin = None;
+            self.expand(window, cx);
+        }
+    }
+
+    fn click_pill(
+        &mut self,
+        plugin_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.expanded && self.active_plugin == Some(plugin_id) {
+            self.collapse(window, cx);
+        } else {
+            self.active_plugin = Some(plugin_id);
+            self.expand(window, cx);
+        }
+    }
+
+    fn open_root_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let mut items = vec![ContextMenuItem::action(
+            if self.expanded { "Collapse" } else { "Expand" },
+            MenuCommand::ToggleExpand,
+        )];
+        items.push(ContextMenuItem::separator());
+        for plugin in &self.plugins {
+            items.push(ContextMenuItem::action(
+                format!("Show {} pill", plugin.name()),
+                MenuCommand::TogglePill(plugin.id()),
+            ));
+        }
+        items.push(ContextMenuItem::separator());
+        items.push(ContextMenuItem::action("Quit", MenuCommand::Quit));
+        self.context_menu = Some(ContextMenu { position, items });
+        cx.notify();
+    }
+
+    fn open_toggles_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let items: Vec<ContextMenuItem> = self
+            .plugins
+            .iter()
+            .map(|plugin| {
+                ContextMenuItem::action(
+                    format!("Show {} pill", plugin.name()),
+                    MenuCommand::TogglePill(plugin.id()),
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            self.context_menu = None;
+        } else {
+            self.context_menu = Some(ContextMenu { position, items });
+        }
+        cx.notify();
+    }
+
+    fn open_plugin_menu(
+        &mut self,
+        plugin_id: &'static str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let entries: Vec<MenuEntry> = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id() == plugin_id)
+            .map(|plugin| plugin.menu())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        }
+        let items = entries
+            .into_iter()
+            .map(|entry| {
+                if entry.separator {
+                    ContextMenuItem::separator()
+                } else {
+                    ContextMenuItem {
+                        label: entry.label,
+                        command: entry
+                            .action
+                            .map(|action| MenuCommand::Plugin(plugin_id, action)),
+                        separator: false,
+                        disabled: entry.disabled,
+                    }
+                }
+            })
+            .collect();
+        self.context_menu = Some(ContextMenu { position, items });
+        cx.notify();
+    }
+
+    fn run_menu_command(
+        &mut self,
+        command: MenuCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        match command {
+            MenuCommand::Plugin(plugin_id, action) => {
+                if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
+                    plugin.perform(action, cx);
+                }
+                self.save_config();
+            }
+            MenuCommand::TogglePill(plugin_id) => {
+                let enabled = !self.pill_enabled(plugin_id);
+                self.set_pill_enabled(plugin_id, enabled);
+            }
+            MenuCommand::ToggleExpand => {
+                self.toggle_expand(window, cx);
+            }
+            MenuCommand::Quit => {
+                self.save_config();
+                self.dispose();
+                cx.quit();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn focus_plugin_input(
+        &mut self,
+        plugin_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id() == plugin_id)
+            .and_then(|plugin| plugin.input_focus());
+        if let Some(handle) = handle {
+            window.focus(&handle, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn plugin_key_input(
+        &mut self,
+        plugin_id: &'static str,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.id() == plugin_id) {
+            plugin.text_input(event, cx);
+        }
+        self.save_config();
+        cx.notify();
+    }
+
+    fn header_summary(&self) -> HeaderSummary {
+        let mut summary = HeaderSummary::default();
+        for plugin in &self.plugins {
+            let header = plugin.header();
+            if summary.subtext.is_empty() && !header.subtext.is_empty() {
+                summary.subtext = header.subtext;
+                summary.subtext_value = header.subtext_value;
+            }
+            if !header.currency.is_empty() {
+                summary.currency = header.currency;
+                summary.currency_value = header.currency_value;
+            }
+            if let Some(rates) = plugin.network_rates() {
+                summary.network = Some(rates);
+            }
+            if let Some(temperature) = plugin.gpu_temperature() {
+                summary.temperature = Some(temperature);
+            }
+        }
+        summary
+    }
+
+    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let summary = self.header_summary();
+        let expanded = self.expanded;
+
+        let pill_bar = {
+            let mut bar = div()
+                .id("pill-bar")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.open_toggles_menu(event.position, cx);
+                    }),
+                );
+            for plugin in &self.plugins {
+                let id = plugin.id();
+                let header = plugin.header();
+                if !self.pill_enabled(id) || header.label.is_empty() {
+                    continue;
+                }
+                let status = header.status.unwrap_or(Status::Muted);
+                let label = header.label.clone();
+                let pill = div()
+                    .id(SharedString::from(format!("pill-{id}")))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(radius::PILL)
+                    .bg(color::PILL_BG)
+                    .border_1()
+                    .border_color(color::PILL_BORDER)
+                    .cursor_pointer()
+                    .text_size(font::PILL_SIZE)
+                    .font_weight(font::PILL_WEIGHT)
+                    .text_color(color::TEXT_PRIMARY)
+                    .hover(|style| {
+                        style
+                            .bg(color::PILL_BG_HOVER)
+                            .border_color(color::PILL_BORDER_HOVER)
+                    })
+                    .child(
+                        svg()
+                            .path(icon_path("dot"))
+                            .size(px(8.))
+                            .text_color(status.color()),
+                    )
+                    .child(div().child(label))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        cx.stop_propagation();
+                        this.click_pill(id, window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.open_plugin_menu(id, event.position, cx);
+                        }),
+                    );
+                bar = bar.child(pill);
+            }
+            bar
+        };
+
+        let mut details = div().flex().items_center().gap(px(8.)).h(px(18.));
+        if !summary.subtext.is_empty() {
+            let value = summary.subtext_value.clone();
+            let mut label = div()
+                .id("header-subtext")
+                .text_size(px(10.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(color::TEXT_SECONDARY)
+                .child(summary.subtext.clone());
+            if !value.is_empty() {
+                label = label.cursor_pointer().on_click(cx.listener(
+                    move |_this, _event, _window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    },
+                ));
+            }
+            details = details.child(label);
+        }
+        if let Some(temperature) = &summary.temperature {
+            details = details.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        svg()
+                            .path(icon_path("thermometer"))
+                            .size(px(11.))
+                            .text_color(color::WARNING),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color::TEXT_SECONDARY)
+                            .child(temperature.clone()),
+                    ),
+            );
+        }
+        if let Some((down, up)) = &summary.network {
+            details = details.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        svg()
+                            .path(icon_path("download"))
+                            .size(px(11.))
+                            .text_color(color::SUCCESS),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color::TEXT_SECONDARY)
+                            .child(down.clone()),
+                    ),
+            );
+            details = details.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        svg()
+                            .path(icon_path("upload"))
+                            .size(px(11.))
+                            .text_color(color::ACCENT),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color::TEXT_SECONDARY)
+                            .child(up.clone()),
+                    ),
+            );
+        }
+        if !summary.currency.is_empty() {
+            let value = summary.currency_value.clone();
+            let mut label = div()
+                .id("header-currency")
+                .text_size(px(10.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(color::TEXT_SECONDARY)
+                .child(summary.currency.clone());
+            if !value.is_empty() {
+                label = label.cursor_pointer().on_click(cx.listener(
+                    move |_this, _event, _window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    },
+                ));
+            }
+            details = details.child(label);
+        }
+
+        let chevron = div()
+            .id("chevron")
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::BTN)
+            .bg(color::BTN_BG)
+            .border_1()
+            .border_color(color::ACTION_BORDER)
+            .cursor_pointer()
+            .hover(|style| style.bg(color::BTN_BG_HOVER).border_color(color::BTN_BORDER_HOVER))
+            .active(|style| style.bg(color::BTN_BG_PRESS))
+            .child(
+                svg()
+                    .path(icon_path(if expanded {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    }))
+                    .size(px(14.))
+                    .text_color(color::TEXT_SECONDARY),
+            )
+            .on_click(cx.listener(|this, _event, window, cx| {
+                cx.stop_propagation();
+                this.toggle_expand(window, cx);
+            }));
+
+        let mut dots = div().flex().flex_col().gap(px(2.5));
+        for _ in 0..3 {
+            dots = dots.child(
+                div()
+                    .flex()
+                    .gap(px(2.5))
+                    .child(div().size(px(3.5)).rounded_full().bg(color::DOT))
+                    .child(div().size(px(3.5)).rounded_full().bg(color::DOT)),
+            );
+        }
+        let grip = div()
+            .id("drag-grip")
+            .size(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(WindowControlArea::Drag)
+            .cursor(CursorStyle::OpenHand)
+            .child(dots);
+
+        let center = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(2.))
+            .child(pill_bar)
+            .child(details);
+
+        div()
+            .id("header")
+            .h(px(COLLAPSED_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(3.))
+            .on_mouse_down(
+                MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.open_toggles_menu(event.position, cx);
+                }),
+            )
+            .child(grip)
+            .child(center)
+            .child(chevron)
+            .into_any_element()
+    }
+
+    fn render_tiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let active = self.active_plugin;
+        let ids: Vec<&'static str> = self
+            .plugins
+            .iter()
+            .filter(|plugin| active.is_none_or(|id| plugin.id() == id))
+            .map(|plugin| plugin.id())
+            .collect();
+        let mut tiles = Vec::new();
+        for id in ids {
+            let Some(plugin) = self.plugins.iter().find(|plugin| plugin.id() == id) else {
+                continue;
+            };
+            let title = plugin.tile_title();
+            let subtitle = plugin.tile_subtitle();
+            let status = plugin.tile_status();
+            let actions = plugin.actions();
+            let detail_height = plugin.detail_height();
+            let detail = plugin.render_detail(cx);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(icon_box(plugin.icon(), status.color()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            div()
+                                .text_size(font::TITLE_SIZE)
+                                .font_weight(font::TITLE_WEIGHT)
+                                .text_color(color::TEXT_PRIMARY)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(font::SUBTITLE_SIZE)
+                                .text_color(color::TEXT_SECONDARY)
+                                .child(subtitle),
+                        ),
+                );
+            for action in actions {
+                row = row.child(widgets::action_button(
+                    cx,
+                    id,
+                    action.id,
+                    action.icon,
+                    action.enabled,
+                ));
+            }
+            let mut card = widgets::tile_card()
+                .id(SharedString::from(format!("tile-{id}")))
+                .child(row);
+            if detail_height > 0.0 {
+                card = card.child(detail);
+            }
+            card = card.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.open_plugin_menu(id, event.position, cx);
+                }),
+            );
+            tiles.push(card.into_any_element());
+        }
+        tiles
+    }
+
+    fn render_footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let grip = div()
+            .id("resize-grip")
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::ResizeUpLeftDownRight)
+            .child(
+                svg()
+                    .path(icon_path("chevron-down"))
+                    .size(px(12.))
+                    .text_color(color::TEXT_MUTED),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let bounds = window.bounds();
+                    let upward = this.expanded_upward;
+                    let area = window
+                        .display(cx)
+                        .map(|display| display.visible_bounds())
+                        .unwrap_or(bounds);
+                    let area_top = f32::from(area.origin.y);
+                    let area_bottom = area_top + f32::from(area.size.height);
+                    let max_height = if upward {
+                        f32::from(bounds.origin.y + bounds.size.height) - area_top
+                    } else {
+                        area_bottom - f32::from(bounds.origin.y)
+                    }
+                    .max(MIN_EXPANDED_HEIGHT);
+                    this.resize_drag = Some(ResizeDrag {
+                        start: event.position,
+                        start_bounds: bounds,
+                        upward,
+                        max_height,
+                    });
+                    cx.notify();
+                }),
+            );
+        div()
+            .h(px(FOOTER_HEIGHT))
+            .flex()
+            .justify_end()
+            .items_center()
+            .pr(px(5.))
+            .pb(px(2.))
+            .child(grip)
+            .into_any_element()
+    }
+
+    fn handle_resize_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.resize_drag.as_ref() else {
+            return;
+        };
+        if !event.dragging() {
+            return;
+        }
+        let delta_x = f32::from(event.position.x - drag.start.x);
+        let delta_y = f32::from(event.position.y - drag.start.y);
+        let start_x = f32::from(drag.start_bounds.origin.x);
+        let start_y = f32::from(drag.start_bounds.origin.y);
+        let start_w = f32::from(drag.start_bounds.size.width);
+        let start_h = f32::from(drag.start_bounds.size.height);
+        let new_w = (start_w + delta_x).clamp(MIN_WIDTH, MAX_WIDTH);
+        let (new_h, new_y) = if drag.upward {
+            let height = (start_h - delta_y).clamp(MIN_EXPANDED_HEIGHT, drag.max_height);
+            (height, start_y + start_h - height)
+        } else {
+            (
+                (start_h + delta_y).clamp(MIN_EXPANDED_HEIGHT, drag.max_height),
+                start_y,
+            )
+        };
+        self.expanded_height = new_h;
+        chrome::set_window_rect(
+            window,
+            Bounds::new(point(px(start_x), px(new_y)), size(px(new_w), px(new_h))),
+        );
+        cx.notify();
+    }
+
+    fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<(AnyElement, AnyElement)> {
+        let menu = self.context_menu.clone()?;
+        let backdrop = div()
+            .id("menu-backdrop")
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.open_root_menu(event.position, cx);
+                }),
+            )
+            .into_any_element();
+
+        let mut panel = div()
+            .id("context-menu")
+            .absolute()
+            .left(menu.position.x)
+            .top(menu.position.y)
+            .min_w(px(190.))
+            .p(px(4.))
+            .rounded(radius::MENU)
+            .bg(color::MENU_BG)
+            .border_1()
+            .border_color(color::MENU_BORDER)
+            .occlude()
+            .shadow_lg();
+        for (index, item) in menu.items.into_iter().enumerate() {
+            if item.separator {
+                panel = panel.child(
+                    div()
+                        .h(px(1.))
+                        .mx(px(8.))
+                        .my(px(4.))
+                        .bg(color::MENU_SEPARATOR),
+                );
+                continue;
+            }
+            let mut row = div()
+                .id(SharedString::from(format!("menu-item-{index}")))
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(radius::MENUITEM)
+                .text_size(font::MENU_SIZE)
+                .text_color(if item.disabled {
+                    color::TEXT_MUTED
+                } else {
+                    color::TEXT_PRIMARY
+                })
+                .child(item.label);
+            if !item.disabled {
+                if let Some(command) = item.command {
+                    row = row
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color::MENU_ITEM_SELECTED))
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            cx.stop_propagation();
+                            this.run_menu_command(command.clone(), window, cx);
+                        }));
+                }
+            }
+            panel = panel.child(row);
+        }
+        Some((backdrop, panel.into_any_element()))
+    }
+}
+
+#[derive(Default)]
+struct HeaderSummary {
+    subtext: String,
+    subtext_value: String,
+    currency: String,
+    currency_value: String,
+    network: Option<(String, String)>,
+    temperature: Option<String>,
+}
+
+impl Render for DockView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_initial_expand {
+            self.pending_initial_expand = false;
+            self.expand(_window, cx);
+        }
+        let header = self.render_header(cx);
+        let mut root = div()
+            .id("dock-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .rounded(radius::ROOT)
+            .bg(color::ROOT_BG)
+            .border_1()
+            .border_color(color::ROOT_BORDER)
+            .overflow_hidden()
+            .font_family(font::FAMILY)
+            .text_color(color::TEXT_PRIMARY)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    this.open_root_menu(event.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event, window, cx| {
+                this.handle_resize_move(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.resize_drag = None;
+                    cx.notify();
+                }),
+            );
+
+        if self.expanded {
+            let tiles = self.render_tiles(cx);
+            let upward = self.expanded_upward;
+            let mut scroll = div()
+                .id("tiles-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(TILE_GAP))
+                .px(px(6.))
+                .overflow_y_scroll()
+                .children(tiles);
+            scroll = if upward {
+                scroll.pt(px(6.)).pb(px(0.))
+            } else {
+                scroll.pt(px(0.)).pb(px(6.))
+            };
+            let footer = self.render_footer(cx);
+            if upward {
+                root = root.child(footer).child(scroll).child(header);
+            } else {
+                root = root.child(header).child(scroll).child(footer);
+            }
+        } else {
+            root = root.child(header);
+        }
+
+        if let Some((backdrop, panel)) = self.render_menu(cx) {
+            root = root.child(backdrop).child(panel);
+        }
+        root
+    }
+}

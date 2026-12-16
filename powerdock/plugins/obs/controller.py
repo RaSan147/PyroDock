@@ -50,6 +50,12 @@ class ObsController:
         self.password = password
         self._ws = None
 
+    def update_connection_settings(self, host: str, port: int, password: str) -> None:
+        self.host = host
+        self.port = port
+        self.password = password
+        self._ws = None
+
     @property
     def connected(self) -> bool:
         return self._ws is not None and self._ws.is_identified()
