@@ -18,6 +18,11 @@ The Python implementation is the original app. The Rust implementation is an
 active port; see its [README](src_rs/README.md) for implemented features and
 differences.
 
+<img width="905" height="85" alt="image" src="https://github.com/user-attachments/assets/9f9d8406-3dbf-4c25-9c30-71b2de82f2ef" />
+<img width="623" height="621" alt="image" src="https://github.com/user-attachments/assets/6fc7d216-1d1e-4892-9d2b-78707f423b7a" />
+<img width="618" height="269" alt="image" src="https://github.com/user-attachments/assets/c5e1e522-8374-44da-976b-b717c6d6aa9e" />
+
+
 ## Run the Python app
 
 Python 3.10 or newer is required. From the repository root, create and activate
@@ -47,8 +52,7 @@ To register the Rust app to start at sign-in, build it first and run
 `.\setup_startup_rs.ps1` from the repository root.
 
 The Windows Rust executable embeds the app icon from
-[`Assets/PyroDockLogo.png`](Assets/PyroDockLogo.png). Its checked-in `.ico`
-counterpart is used by the build, so CI does not need ImageMagick. To regenerate
+[`Assets/PyroDockLogo.png`](Assets/PyroDockLogo.png). To regenerate
 the `.ico` after changing the PNG, run this from the repository root:
 
 ```powershell
