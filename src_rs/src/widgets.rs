@@ -680,6 +680,48 @@ pub fn text_button(
     button.into_any_element()
 }
 
+pub enum NavigationIcon {
+    #[allow(dead_code)]
+    Text(&'static str),
+    Svg(&'static str),
+}
+
+fn navigation_button(
+    cx: &mut Context<DockView>,
+    plugin_id: &'static str,
+    action: &'static str,
+    icon: NavigationIcon,
+) -> AnyElement {
+    match icon {
+        NavigationIcon::Text(glyph) => text_button(cx, plugin_id, action, glyph, true),
+        NavigationIcon::Svg(icon) => action_button(cx, plugin_id, action, icon, true),
+    }
+}
+
+pub fn previous_next_selector(
+    cx: &mut Context<DockView>,
+    plugin_id: &'static str,
+    previous_action: &'static str,
+    next_action: &'static str,
+    content: AnyElement,
+    previous_icon: NavigationIcon,
+    next_icon: NavigationIcon,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(navigation_button(
+            cx,
+            plugin_id,
+            previous_action,
+            previous_icon,
+        ))
+        .child(content)
+        .child(navigation_button(cx, plugin_id, next_action, next_icon))
+        .into_any_element()
+}
+
 pub fn menu_button(
     cx: &mut Context<DockView>,
     plugin_id: &'static str,

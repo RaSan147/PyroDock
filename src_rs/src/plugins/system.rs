@@ -51,10 +51,22 @@ impl SystemPlugin {
         let join = thread::Builder::new()
             .name("system-monitor".into())
             .spawn(move || {
-                let mut system = System::new();
+                let mut system = match System::new() {
+                    Ok(system) => system,
+                    Err(error) => {
+                        tracing::warn!(%error, "system monitor initialization failed");
+                        return;
+                    }
+                };
                 system.refresh_memory();
                 system.refresh_cpu_usage();
-                let mut networks = Networks::new_with_refreshed_list();
+                let mut networks = match Networks::new_with_refreshed_list() {
+                    Ok(networks) => networks,
+                    Err(error) => {
+                        tracing::warn!(%error, "network monitor initialization failed");
+                        return;
+                    }
+                };
                 let mut prev_time = Instant::now();
                 let mut prev_down: u64 = networks
                     .iter()
@@ -86,7 +98,7 @@ impl SystemPlugin {
 
                     system.refresh_cpu_usage();
                     system.refresh_memory();
-                    networks.refresh();
+                    networks.refresh(true);
                     let now = Instant::now();
                     let down_total: u64 = networks
                         .iter()

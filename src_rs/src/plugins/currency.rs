@@ -277,7 +277,7 @@ impl Plugin for CurrencyPlugin {
             .child(amount_field)
             .child(widgets::detail_text("·", color::TEXT_MUTED))
             .child(widgets::menu_button(cx, "currency", "from", from))
-            .child(widgets::detail_text("→", color::TEXT_MUTED))
+            .child(widgets::detail_text("›", color::TEXT_SECONDARY))
             .child(widgets::menu_button(cx, "currency", "to", to))
             .into_any_element()
     }

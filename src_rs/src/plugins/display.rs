@@ -194,10 +194,14 @@ impl Plugin for DisplayPlugin {
             "refresh" => {
                 let _ = self.tx.send(DisplayCommand::Read(selected));
             }
-            "monitor_next" => {
+            "monitor_prev" | "monitor_next" => {
                 let len = self.state.lock().map(|s| s.names.len()).unwrap_or(0);
                 if len > 0 {
-                    let next = (selected + 1) % len;
+                    let next = if action == "monitor_prev" {
+                        (selected + len - 1) % len
+                    } else {
+                        (selected + 1) % len
+                    };
                     if let Ok(mut state) = self.state.lock() {
                         state.selected = next;
                         state.brightness = None;
@@ -276,15 +280,20 @@ impl Plugin for DisplayPlugin {
                 state.contrast_error.clone(),
             )
         };
-        let row = gpui::div()
-            .flex()
-            .items_center()
-            .gap(gpui::px(6.))
-            .child(widgets::detail_text(
+        let row = widgets::previous_next_selector(
+            cx,
+            "display",
+            "monitor_prev",
+            "monitor_next",
+            widgets::detail_text(
                 format!("Monitor: {name}"),
                 color::TEXT_SECONDARY,
-            ))
-            .child(widgets::text_button(cx, "display", "monitor_next", "Next", true));
+            ),
+            // widgets::NavigationIcon::Text("‹"),
+            // widgets::NavigationIcon::Text("›"),
+            widgets::NavigationIcon::Svg("chevron-left"),
+            widgets::NavigationIcon::Svg("chevron-right"),
+        );
         let brightness = slider_row(cx, "Brightness", "brightness", bright, &bright_err);
         let contrast = slider_row(cx, "Contrast", "contrast", contrast, &contrast_err);
         gpui::div()

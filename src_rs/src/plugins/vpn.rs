@@ -408,6 +408,21 @@ impl Plugin for VpnPlugin {
             };
             (ip_text, profile_text, connected)
         };
+        let profile_selector = widgets::previous_next_selector(
+            cx,
+            "vpn",
+            "profile_prev",
+            "profile_next",
+            gpui::div()
+                .max_w(gpui::px(150.))
+                .overflow_hidden()
+                .text_size(gpui::px(10.))
+                .text_color(color::TEXT_PRIMARY)
+                .child(profile_text)
+                .into_any_element(),
+            widgets::NavigationIcon::Svg("chevron-left"),
+            widgets::NavigationIcon::Svg("chevron-right"),
+        );
         gpui::div()
             .flex()
             .items_center()
@@ -421,28 +436,7 @@ impl Plugin for VpnPlugin {
                     .text_color(color::TEXT_SECONDARY)
                     .child(ip_text),
             )
-            .child(widgets::text_button(
-                cx,
-                "vpn",
-                "profile_prev",
-                "‹",
-                true,
-            ))
-            .child(
-                gpui::div()
-                    .max_w(gpui::px(150.))
-                    .overflow_hidden()
-                    .text_size(gpui::px(10.))
-                    .text_color(color::TEXT_PRIMARY)
-                    .child(profile_text),
-            )
-            .child(widgets::text_button(
-                cx,
-                "vpn",
-                "profile_next",
-                "›",
-                true,
-            ))
+            .child(profile_selector)
             .child(widgets::text_button(
                 cx,
                 "vpn",

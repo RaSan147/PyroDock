@@ -24,6 +24,8 @@ pub fn icon_path(name: &str) -> &'static str {
         m.insert("thermometer", "icons/thermometer.svg");
         m.insert("chevron-down", "icons/chevron-down.svg");
         m.insert("chevron-up", "icons/chevron-up.svg");
+        m.insert("chevron-left", "icons/chevron-left.svg");
+        m.insert("chevron-right", "icons/chevron-right.svg");
         m.insert("dot", "icons/dot.svg");
         m.insert("plus", "icons/plus.svg");
         m.insert("minus", "icons/minus.svg");
@@ -73,6 +75,8 @@ fn svg(path: &str) -> Option<String> {
         "thermometer" => icon!(r#"<path d="M14 14.8V5a2 2 0 1 0-4 0v9.8a4 4 0 1 0 4 0z"/>"#),
         "chevron-down" => icon!(r#"<path d="M6 9l6 6 6-6"/>"#),
         "chevron-up" => icon!(r#"<path d="M6 15l6-6 6 6"/>"#),
+        "chevron-left" => icon!(r#"<path d="M15 18l-6-6 6-6"/>"#),
+        "chevron-right" => icon!(r#"<path d="M9 18l6-6-6-6"/>"#),
         "dot" => icon!(r#"<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>"#),
         "plus" => icon!(r#"<path d="M12 5v14M5 12h14"/>"#),
         "minus" => icon!(r#"<path d="M5 12h14"/>"#),

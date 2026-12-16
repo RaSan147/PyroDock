@@ -4,21 +4,27 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa" }
+gpui = "0.3"
+gpui_platform = "0.3"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "process"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
-global-hotkey = "0.7"
+global-hotkey = "0.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 raw-window-handle = "0.6"
+obws = "0.13"
+
+[dependencies.sysinfo]
+version = "0.40"
+default-features = false
+features = ["system", "network"]
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Dwm",
@@ -27,15 +33,17 @@ windows = { version = "0.62", features = [
   "Win32_UI_HiDpi",
   "Win32_System_LibraryLoader",
 ] }
-nvml-wrapper = "0.10"
+nvml-wrapper = "0.13"
 ddc-hi = "0.4"
-windows-registry = "0.6"
-obws = "0.13"
+windows-registry = "0.101"
 
-[target.'cfg(not(windows))'.dependencies]
-obws = "0.13"
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
 
-[dependencies.sysinfo]
-version = "0.32"
-default-features = false
-features = ["system", "network"]
+[profile.dist]
+inherits = "release"
+lto = "fat"
