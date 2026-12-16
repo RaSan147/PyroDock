@@ -103,24 +103,21 @@ impl Plugin for CurrencyPlugin {
             return Header::default();
         };
         let success = state.rate.is_some() && state.amount.is_some();
-        let mut currency = if !state.result.is_empty() {
+        let currency = if !state.result.is_empty() {
             state.copy_value.clone()
-        } else if state.from.is_empty() && state.to.is_empty() && state.amount.is_none() {
-            String::new()
         } else if !state.currency_list_error.is_empty() && state.currencies.is_empty() {
             "Currencies unavailable".into()
-        } else if state.from.is_empty() || state.to.is_empty() {
-            "Select currencies".into()
-        } else if state.amount.is_none() {
-            "Enter amount".into()
-        } else if !state.rate_error.is_empty() {
+        } else if !state.from.is_empty()
+            && !state.to.is_empty()
+            && state.amount.is_some()
+            && !state.rate_error.is_empty()
+        {
             format!("{} → {} · rate unavailable", state.from, state.to)
-        } else {
+        } else if !state.from.is_empty() && !state.to.is_empty() && state.amount.is_some() {
             format!("{} → {} · loading rate", state.from, state.to)
+        } else {
+            String::new()
         };
-        if currency.is_empty() {
-            currency = String::new();
-        }
         Header {
             label: "FX".into(),
             status: Some(if success { Status::Success } else { Status::Warning }),
@@ -143,10 +140,8 @@ impl Plugin for CurrencyPlugin {
         }
         if !state.currency_list_error.is_empty() && state.currencies.is_empty() {
             "Currency list unavailable".into()
-        } else if state.from.is_empty() || state.to.is_empty() {
-            "Select source and target currencies".into()
-        } else if state.amount.is_none() {
-            "Enter an amount".into()
+        } else if state.from.is_empty() || state.to.is_empty() || state.amount.is_none() {
+            String::new()
         } else if !state.rate_error.is_empty() {
             "Exchange rate unavailable".into()
         } else {
@@ -251,15 +246,9 @@ impl Plugin for CurrencyPlugin {
         if state.currencies.is_empty() {
             return Vec::new();
         }
-        let mut entries = vec![MenuEntry::new(
-            "Select currency",
-            format!("select_{key}:"),
-        )];
-        entries.push(MenuEntry::separator());
-        entries.extend(state.currencies.iter().map(|(code, name)| {
+        state.currencies.iter().map(|(code, name)| {
             MenuEntry::new(format!("{code} · {name}"), format!("select_{key}:{code}"))
-        }));
-        entries
+        }).collect()
     }
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
@@ -269,12 +258,12 @@ impl Plugin for CurrencyPlugin {
             };
             (
                 if state.from.is_empty() {
-                    "Select".to_string()
+                    "--".to_string()
                 } else {
                     state.from.clone()
                 },
                 if state.to.is_empty() {
-                    "Select".to_string()
+                    "--".to_string()
                 } else {
                     state.to.clone()
                 },

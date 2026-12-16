@@ -71,6 +71,13 @@ struct ResizeDrag {
     max_height: f32,
 }
 
+struct SliderDrag {
+    plugin_id: &'static str,
+    control: &'static str,
+    bounds: Bounds<Pixels>,
+    value: i32,
+}
+
 pub struct DockView {
     config: Rc<RefCell<Config>>,
     plugins: Vec<Box<dyn Plugin>>,
@@ -83,6 +90,7 @@ pub struct DockView {
     dock_window: Option<WindowHandle<DockView>>,
     menu_window_open: bool,
     resize_drag: Option<ResizeDrag>,
+    slider_drag: Option<SliderDrag>,
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
     hotkey_queue: Arc<Mutex<Vec<i32>>>,
@@ -151,9 +159,22 @@ impl DockView {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(400))
+                    .timer(Duration::from_millis(250))
                     .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let handle = match this.update(cx, |this, _cx| this.dock_window) {
+                    Ok(handle) => handle,
+                    Err(_) => break,
+                };
+                let Some(handle) = handle else {
+                    continue;
+                };
+                let updated = handle.update(cx, |dock, window, cx| {
+                    if !window.is_window_active() && !dock.menu_window_open {
+                        dock.collapse(window, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
                     break;
                 }
             }
@@ -210,6 +231,7 @@ impl DockView {
             dock_window: None,
             menu_window_open: false,
             resize_drag: None,
+            slider_drag: None,
             subscriptions: Vec::new(),
             pending_initial_expand: false,
             hotkey_queue,
@@ -326,6 +348,9 @@ impl DockView {
         }
 
         self.remember_geometry(window);
+        if self.resize_drag.is_none() {
+            let _ = self.config.borrow_mut().save();
+        }
     }
 
     fn remember_geometry(&mut self, window: &Window) {
@@ -348,7 +373,6 @@ impl DockView {
                 Value::from(height),
             ]),
         );
-        let _ = config.save();
     }
 
     fn save_config(&mut self) {
@@ -514,8 +538,13 @@ impl DockView {
         )];
         items.push(ContextMenuItem::separator());
         for plugin in &self.plugins {
+            let label = if self.pill_enabled(plugin.id()) {
+                format!("Hide {} pill", plugin.name())
+            } else {
+                format!("Show {} pill", plugin.name())
+            };
             items.push(ContextMenuItem::action(
-                format!("Show {} pill", plugin.name()),
+                label,
                 MenuCommand::TogglePill(plugin.id()),
             ));
         }
@@ -534,8 +563,13 @@ impl DockView {
             .plugins
             .iter()
             .map(|plugin| {
+                let label = if self.pill_enabled(plugin.id()) {
+                    format!("Hide {} pill", plugin.name())
+                } else {
+                    format!("Show {} pill", plugin.name())
+                };
                 ContextMenuItem::action(
-                    format!("Show {} pill", plugin.name()),
+                    label,
                     MenuCommand::TogglePill(plugin.id()),
                 )
             })
@@ -629,7 +663,7 @@ impl DockView {
         let Some(dock_window) = self.dock_window else {
             return;
         };
-        let width = 200.0_f32;
+        let width = 220.0_f32;
         let screen_position = window.bounds().origin + position;
         let area = window
             .display(cx)
@@ -638,7 +672,9 @@ impl DockView {
             .unwrap_or_else(|| {
                 Bounds::new(Point::default(), size(px(1280.), px(720.)))
             });
-        let height = menu_height(&items).min((f32::from(area.size.height) - 16.0).max(60.0));
+        let height = menu_height(&items)
+            .min(260.0)
+            .min((f32::from(area.size.height) - 16.0).max(60.0));
         let min_x = f32::from(area.origin.x);
         let min_y = f32::from(area.origin.y);
         let max_x = (min_x + f32::from(area.size.width) - width).max(min_x);
@@ -1202,6 +1238,76 @@ impl DockView {
         cx.notify();
     }
 
+    pub fn begin_slider_drag(
+        &mut self,
+        plugin_id: &'static str,
+        control: &'static str,
+        bounds: Bounds<Pixels>,
+        value: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let value = value.clamp(0, 100);
+        self.slider_drag = Some(SliderDrag {
+            plugin_id,
+            control,
+            bounds,
+            value,
+        });
+        self.preview_slider(plugin_id, control, value, cx);
+    }
+
+    pub fn update_slider_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.slider_drag.as_mut() else {
+            return;
+        };
+        let width = f32::from(drag.bounds.size.width);
+        if width <= 0.0 {
+            return;
+        }
+        let fraction =
+            (f32::from(position.x - drag.bounds.origin.x) / width).clamp(0.0, 1.0);
+        let value = (fraction * 100.0).round() as i32;
+        if value == drag.value {
+            return;
+        }
+        drag.value = value;
+        let (plugin_id, control, value) = (drag.plugin_id, drag.control, drag.value);
+        self.preview_slider(plugin_id, control, value, cx);
+    }
+
+    pub fn end_slider_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.slider_drag.take() else {
+            return;
+        };
+        let action = format!("set_{}:{}", drag.control, drag.value);
+        if let Some(plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|plugin| plugin.id() == drag.plugin_id)
+        {
+            plugin.perform(&action, cx);
+        }
+        cx.notify();
+    }
+
+    fn preview_slider(
+        &mut self,
+        plugin_id: &'static str,
+        control: &'static str,
+        value: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let action = format!("preview_{control}:{value}");
+        if let Some(plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|plugin| plugin.id() == plugin_id)
+        {
+            plugin.perform(&action, cx);
+        }
+        cx.notify();
+    }
+
 }
 
 fn menu_height(items: &[ContextMenuItem]) -> f32 {
@@ -1227,11 +1333,8 @@ impl MenuView {
         }
         self.closed = true;
         let dock_window = self.dock_window;
-        let _ = dock_window.update(cx, |dock, dock_window, cx| {
+        let _ = dock_window.update(cx, |dock, _dock_window, cx| {
             dock.menu_window_open = false;
-            if !dock_window.is_window_active() {
-                dock.collapse(dock_window, cx);
-            }
             cx.notify();
         });
         window.remove_window();
@@ -1409,11 +1512,13 @@ impl Render for DockView {
                 );
                 let up_entity = weak.clone();
                 window.on_mouse_event(
-                    move |_event: &MouseUpEvent, _phase, _window, cx| {
+                    move |_event: &MouseUpEvent, _phase, window, cx| {
                         up_entity
                             .update(cx, |this, cx| {
                                 if this.resize_drag.is_some() {
                                     this.resize_drag = None;
+                                    this.remember_geometry(window);
+                                    this.save_config();
                                     cx.notify();
                                 }
                             })

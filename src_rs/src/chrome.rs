@@ -36,7 +36,10 @@ mod platform {
             std::thread::Builder::new()
                 .name("window-resize".into())
                 .spawn(move || {
-                    while let Ok(command) = rx.recv() {
+                    while let Ok(mut command) = rx.recv() {
+                        while let Ok(next) = rx.try_recv() {
+                            command = next;
+                        }
                         let hwnd = HWND(command.hwnd as *mut core::ffi::c_void);
                         unsafe {
                             let _ = SetWindowPos(

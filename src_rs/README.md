@@ -43,11 +43,12 @@ argument to use a file other than `config.json` in the working directory.
 ## Intentional differences from the Python app
 
 - v0 uses instant expand/collapse (no geometry animation).
-- Currency selection uses a popup list; the amount is a focused text field
-  rather than a Qt line edit.
+- Currency selection uses a compact scrolling popup list; the amount is a
+  focused text field rather than a Qt line edit. Missing selections do not
+  render placeholder instructions.
 - OBS connection settings (`obs.host`, `obs.port`, `obs.password`) are read
   from `config.json`; there is no modal password dialog yet.
-- Display control uses `-`/`+` buttons instead of draggable sliders.
+- Display brightness/contrast use draggable sliders.
 - VPN profile selection cycles through the discovered OpenVPN profiles.
 - The display hotkeys use `RegisterHotKey` (one press per step), not the
   Python `pynput` key-down hold logic.

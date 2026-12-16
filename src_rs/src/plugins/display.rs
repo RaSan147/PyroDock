@@ -152,6 +152,44 @@ impl Plugin for DisplayPlugin {
 
     fn perform(&mut self, action: &str, _cx: &mut Context<DockView>) {
         let selected = self.state.lock().map(|s| s.selected).unwrap_or(0);
+        if let Some((kind, value)) = action.split_once(':') {
+            if let Ok(value) = value.parse::<i32>() {
+                let value = value.clamp(0, 100);
+                match kind {
+                    "preview_brightness" => {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.brightness = Some(value);
+                            state.brightness_error.clear();
+                        }
+                        return;
+                    }
+                    "preview_contrast" => {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.contrast = Some(value);
+                            state.contrast_error.clear();
+                        }
+                        return;
+                    }
+                    "set_brightness" => {
+                        let _ = self.tx.send(DisplayCommand::Set {
+                            index: selected,
+                            brightness: true,
+                            value,
+                        });
+                        return;
+                    }
+                    "set_contrast" => {
+                        let _ = self.tx.send(DisplayCommand::Set {
+                            index: selected,
+                            brightness: false,
+                            value,
+                        });
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         match action {
             "refresh" => {
                 let _ = self.tx.send(DisplayCommand::Read(selected));
@@ -247,24 +285,8 @@ impl Plugin for DisplayPlugin {
                 color::TEXT_SECONDARY,
             ))
             .child(widgets::text_button(cx, "display", "monitor_next", "Next", true));
-        let brightness = control_row(
-            cx,
-            "display",
-            "Brightness",
-            "brightness_down",
-            "brightness_up",
-            bright,
-            &bright_err,
-        );
-        let contrast = control_row(
-            cx,
-            "display",
-            "Contrast",
-            "contrast_down",
-            "contrast_up",
-            contrast,
-            &contrast_err,
-        );
+        let brightness = slider_row(cx, "Brightness", "brightness", bright, &bright_err);
+        let contrast = slider_row(cx, "Contrast", "contrast", contrast, &contrast_err);
         gpui::div()
             .flex()
             .flex_col()
@@ -281,16 +303,19 @@ impl Plugin for DisplayPlugin {
     }
 }
 
-fn control_row(
+fn slider_row(
     cx: &mut Context<DockView>,
-    plugin: &'static str,
     label: &'static str,
-    down: &'static str,
-    up: &'static str,
+    control: &'static str,
     value: Option<i32>,
     error: &str,
 ) -> AnyElement {
     let value_text = value.map(|v| v.to_string()).unwrap_or_else(|| "--".into());
+    let text_color = if error.is_empty() {
+        color::TEXT_PRIMARY
+    } else {
+        color::DANGER
+    };
     gpui::div()
         .flex()
         .items_center()
@@ -302,16 +327,16 @@ fn control_row(
                 .text_color(color::TEXT_SECONDARY)
                 .child(label),
         )
-        .child(widgets::text_button(cx, plugin, down, "−", value.is_some() || error.is_empty()))
+        .child(widgets::slider(cx, "display", control, value))
         .child(
             gpui::div()
-                .flex_1()
-                .min_w(gpui::px(0.))
+                .w(gpui::px(28.))
+                .flex()
+                .justify_end()
                 .text_size(gpui::px(10.))
-                .text_color(color::TEXT_PRIMARY)
+                .text_color(text_color)
                 .child(value_text),
         )
-        .child(widgets::text_button(cx, plugin, up, "+", value.is_some() || error.is_empty()))
         .into_any_element()
 }
 
