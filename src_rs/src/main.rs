@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gpui::prelude::*;
-use gpui::{App, TaskExt, WindowKind, WindowOptions};
+use gpui::{App, Bounds, TaskExt, WindowKind, WindowOptions, point, px, size};
 use gpui_platform::application;
 
 use crate::config::Config;
@@ -60,7 +60,7 @@ fn main() {
             if let Err(error) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!(%error, "failed to load embedded IBM Plex Sans");
             }
-            let (bounds, expanded_height, display_id) =
+            let (anchor, expanded_height, display_id) =
                 window::restore_geometry(&config.borrow(), cx);
             let focus_handle = cx.focus_handle();
             let obs_url_focus = cx.focus_handle();
@@ -74,6 +74,23 @@ fn main() {
             );
             let view_config = Rc::clone(&config);
             let view_hotkeys = Arc::clone(&hotkey_queue);
+
+            // Fixed window envelope: expand/collapse only animates a clipped content
+            // layer inside it, so the native window never moves or resizes mid-animation.
+            let envelope = window::envelope_height(&all_plugins, expanded_height);
+            let displays = cx.displays();
+            let area = display_id
+                .and_then(|wanted| displays.iter().find(|display| display.id() == wanted))
+                .or_else(|| displays.first())
+                .map(|display| display.visible_bounds())
+                .unwrap_or_else(|| {
+                    Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.)))
+                });
+            let (initial_upward, _) =
+                window::initial_window_layout(anchor, envelope, area);
+            // Open at the collapsed mini-dock size; the window is only grown while a
+            // transition is actually running, then shrunk back to the visible rect.
+            let bounds = anchor;
 
             cx.open_window(
                 WindowOptions {
@@ -100,6 +117,8 @@ fn main() {
                             view_config,
                             all_plugins,
                             expanded_height,
+                            initial_upward,
+                            bounds,
                             view_hotkeys,
                         )
                     });

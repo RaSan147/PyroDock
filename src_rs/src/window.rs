@@ -27,9 +27,16 @@ const DEFAULT_WIDTH: f32 = 440.0;
 const MAX_WIDTH: f32 = 680.0;
 const FOOTER_HEIGHT: f32 = 32.0;
 const TILE_BASE_HEIGHT: f32 = 54.0;
-const ANIMATION_TICK: Duration = Duration::from_millis(8);
 const ANIMATION_MIN_MS: f32 = 140.0;
 const ANIMATION_MAX_MS: f32 = 240.0;
+
+#[derive(Clone, Copy)]
+struct Reveal {
+    from: f32,
+    to: f32,
+    frame: u32,
+    frames: u32,
+}
 
 #[derive(Clone)]
 enum MenuCommand {
@@ -82,6 +89,10 @@ pub struct DockView {
     expanded_height: f32,
     expanded_height_manual: bool,
     pending_height: Option<f32>,
+    /// Height of the visible content layer inside the fixed window envelope.
+    visual_height: f32,
+    reveal: Option<Reveal>,
+    settle_pending: bool,
     active_plugin: Option<&'static str>,
     dock_window: Option<WindowHandle<DockView>>,
     menu_window_count: usize,
@@ -96,6 +107,8 @@ pub struct DockView {
     last_scale_factor: f32,
     /// Logical width the dock should keep when it is moved between monitors.
     logical_width: f32,
+    logical_height: f32,
+    initial_bounds: Bounds<Pixels>,
 }
 
 pub fn restore_geometry(
@@ -175,12 +188,71 @@ pub fn restore_geometry(
     )
 }
 
+/// Tallest expanded state the dock may need; the fixed window envelope covers it
+/// so expand/collapse never has to move the native window.
+pub fn envelope_height(plugins: &[Box<dyn Plugin>], expanded_height: f32) -> f32 {
+    let mut total = 0.0;
+    let mut count = 0;
+    for plugin in plugins {
+        total += TILE_BASE_HEIGHT + plugin.detail_height();
+        count += 1;
+    }
+    if count > 1 {
+        total += (count - 1) as f32 * TILE_GAP;
+    }
+    (COLLAPSED_HEIGHT + total + 6.0 + FOOTER_HEIGHT)
+        .max(MIN_EXPANDED_HEIGHT)
+        .max(expanded_height)
+}
+
+/// Place the fixed envelope around the collapsed mini-dock and choose the
+/// expansion direction from where the mini actually sits.
+pub fn initial_window_layout(
+    anchor: Bounds<Pixels>,
+    envelope: f32,
+    area: Bounds<Pixels>,
+) -> (bool, Bounds<Pixels>) {
+    let x = f32::from(anchor.origin.x);
+    let y = f32::from(anchor.origin.y);
+    let width = f32::from(anchor.size.width);
+    let area_top = f32::from(area.origin.y);
+    let area_bottom = area_top + f32::from(area.size.height);
+    let space_below = area_bottom - y;
+    let space_above = y + COLLAPSED_HEIGHT - area_top;
+    let upward = space_above > space_below;
+    let available = if upward { space_above } else { space_below };
+    let height = envelope.min(available).max(COLLAPSED_HEIGHT);
+    let top = if upward {
+        y + COLLAPSED_HEIGHT - height
+    } else {
+        y
+    };
+    (
+        upward,
+        Bounds::new(point(px(x), px(top)), size(px(width), px(height))),
+    )
+}
+
+fn envelope_bounds(anchor: Bounds<Pixels>, height: f32, upward: bool) -> Bounds<Pixels> {
+    let x = f32::from(anchor.origin.x);
+    let y = f32::from(anchor.origin.y);
+    let width = f32::from(anchor.size.width);
+    let top = if upward {
+        y + COLLAPSED_HEIGHT - height
+    } else {
+        y
+    };
+    Bounds::new(point(px(x), px(top)), size(px(width), px(height)))
+}
+
 impl DockView {
     pub fn new(
         cx: &mut Context<Self>,
         config: Rc<RefCell<Config>>,
         plugins: Vec<Box<dyn Plugin>>,
         expanded_height: f32,
+        initial_upward: bool,
+        initial_bounds: Bounds<Pixels>,
         hotkey_queue: Arc<Mutex<Vec<i32>>>,
     ) -> Self {
         cx.spawn(async move |this, cx| {
@@ -202,7 +274,7 @@ impl DockView {
                     for plugin in dock.plugins.iter_mut() {
                         plugin.tick(cx);
                     }
-                    if !chrome::is_native_resizing() {
+                    if !dock.animating && !chrome::is_native_resizing() {
                         dock.save_config();
                     }
                     cx.notify();
@@ -275,10 +347,13 @@ impl DockView {
             config,
             plugins,
             expanded: false,
-            expanded_upward: false,
+            expanded_upward: initial_upward,
             expanded_height,
             expanded_height_manual,
             pending_height: None,
+            visual_height: COLLAPSED_HEIGHT,
+            reveal: None,
+            settle_pending: false,
             active_plugin: None,
             dock_window: None,
             menu_window_count: 0,
@@ -289,15 +364,40 @@ impl DockView {
             animation_generation: 0,
             last_scale_factor: 1.0,
             logical_width: DEFAULT_WIDTH,
+            logical_height: COLLAPSED_HEIGHT,
+            initial_bounds,
         }
     }
 
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        chrome::configure_window(window);
+        chrome::configure_window(window, self.initial_bounds);
         self.dock_window = window.window_handle().downcast::<DockView>();
         chrome::set_resize_state(false, self.expanded_upward);
         self.last_scale_factor = window.scale_factor();
-        self.logical_width = f32::from(window.bounds().size.width);
+        self.logical_width = f32::from(self.initial_bounds.size.width);
+        chrome::set_visible_height(
+            (COLLAPSED_HEIGHT * window.scale_factor()).round() as i32,
+            self.expanded_upward,
+        );
+        // GPUI may re-apply the window backdrop when it is first shown; clear it again
+        // so the empty part of the envelope stays transparent instead of a dark ghost.
+        let initial_bounds = self.initial_bounds;
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let target = cx.update(|window, _cx| {
+                    chrome::clear_accent(window);
+                    chrome::window_target(window)
+                });
+                // GPUI applies its own initial placement after our configure hook;
+                // re-apply the intended logical rect now that the window is shown.
+                if let Ok(Some(target)) = target {
+                    chrome::set_window_rect_now(target, initial_bounds);
+                }
+            })
+            .detach();
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
             this.on_window_bounds_changed(window, cx);
         });
@@ -345,104 +445,40 @@ impl DockView {
     }
 
     fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &App) {
-        // The animation drives the window rect itself; ignore intermediate bounds.
-        if self.animating {
+        if self.reveal.is_some() {
             return;
         }
         let bounds = window.bounds();
         let scale = window.scale_factor();
         if (scale - self.last_scale_factor).abs() > 0.001 {
             self.last_scale_factor = scale;
-            // Windows may keep the physical size across a DPI change, which turns into a
-            // bigger logical size on the lower-DPI monitor. Re-apply our intended logical
-            // size instead of remembering that inflated geometry.
-            let current_width = f32::from(bounds.size.width);
-            let current_height = f32::from(bounds.size.height);
-            let target_width = self.logical_width;
-            let target_height = if self.expanded {
-                self.expanded_height.max(MIN_EXPANDED_HEIGHT)
-            } else {
-                COLLAPSED_HEIGHT
-            };
-            if (current_width - target_width).abs() > 0.5
-                || (current_height - target_height).abs() > 0.5
-            {
-                let x = f32::from(bounds.origin.x);
-                let y = f32::from(bounds.origin.y);
-                let target_y = if self.expanded && self.expanded_upward {
-                    y + current_height - target_height
-                } else {
-                    y
-                };
-                let target = Bounds::new(
-                    point(px(x), px(target_y)),
-                    size(px(target_width), px(target_height)),
-                );
-                self.pending_height = Some(target_height);
-                chrome::set_window_rect(window, target);
-                self.remember_geometry_bounds(target);
-                return;
-            }
-        }
-        let x = f32::from(bounds.origin.x);
-        let y = f32::from(bounds.origin.y);
-        let width = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
-        self.logical_width = width;
-
-        if let Some(expected) = self.pending_height {
-            if (height - expected).abs() <= 1.0 {
-                self.pending_height = None;
-            } else {
-                return;
-            }
-        }
-
-        if self.expanded {
-            if height < MIN_EXPANDED_HEIGHT - 0.5 {
-                let target_height = MIN_EXPANDED_HEIGHT;
-                let target_y = if self.expanded_upward {
-                    y + height - target_height
-                } else {
-                    y
-                };
-                self.pending_height = Some(target_height);
-                chrome::set_window_rect(
-                    window,
-                    Bounds::new(
-                        point(px(x), px(target_y)),
-                        size(px(width), px(target_height)),
-                    ),
-                );
-                return;
-            }
-            if (height - self.expanded_height).abs() > 0.5 {
-                self.expanded_height = height;
-                if !self.expanded_height_manual {
-                    self.expanded_height_manual = true;
-                    self.config.borrow_mut().set(
-                        &["window", "manual_height"],
-                        Value::Bool(true),
-                    );
-                }
-            }
-        } else if height > COLLAPSED_HEIGHT + 0.5 {
-            let target_y = if self.expanded_upward {
-                y + height - COLLAPSED_HEIGHT
-            } else {
-                y
-            };
-            self.pending_height = Some(COLLAPSED_HEIGHT);
+            let anchor_y = self.collapsed_anchor_y(bounds);
+            let anchor = Bounds::new(
+                point(px(f32::from(bounds.origin.x)), px(anchor_y)),
+                size(px(self.logical_width), px(COLLAPSED_HEIGHT)),
+            );
+            let height = self.logical_height.max(COLLAPSED_HEIGHT);
             chrome::set_window_rect(
                 window,
-                Bounds::new(
-                    point(px(x), px(target_y)),
-                    size(px(width), px(COLLAPSED_HEIGHT)),
-                ),
+                envelope_bounds(anchor, height, self.expanded_upward),
             );
             return;
         }
-
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        let height_changed = (height - self.logical_height).abs() > 0.5;
+        self.logical_width = width;
+        self.logical_height = height;
+        if self.expanded && height_changed && chrome::is_native_resizing() {
+            self.expanded_height = height.max(COLLAPSED_HEIGHT);
+            self.visual_height = self.expanded_height;
+            if !self.expanded_height_manual {
+                self.expanded_height_manual = true;
+                self.config
+                    .borrow_mut()
+                    .set(&["window", "manual_height"], Value::Bool(true));
+            }
+        }
         self.remember_geometry(window);
         self.remember_display(window, cx);
     }
@@ -467,9 +503,8 @@ impl DockView {
         let x = f64::from(f32::from(bounds.origin.x));
         let y_raw = f32::from(bounds.origin.y);
         let height_raw = f32::from(bounds.size.height);
-        // Always persist the collapsed header position as the anchor, even while the
-        // window is expanded upward, so a restart re-opens the header where the user left it.
-        let anchor_y = if self.expanded_upward && self.shows_content() {
+        // Persist the collapsed mini-dock anchor, not the envelope bounds.
+        let anchor_y = if self.expanded_upward {
             y_raw + height_raw - COLLAPSED_HEIGHT
         } else {
             y_raw
@@ -479,7 +514,7 @@ impl DockView {
         let height = f64::from(if self.expanded_height > 0.0 {
             self.expanded_height
         } else {
-            f32::from(bounds.size.height)
+            self.visual_height
         });
         let mut config = self.config.borrow_mut();
         config.set(
@@ -501,74 +536,41 @@ impl DockView {
         self.expanded || self.animating
     }
 
-    fn animate_window_to(
-        &mut self,
-        window: &mut Window,
-        from: Bounds<Pixels>,
-        to: Bounds<Pixels>,
-        final_height: f32,
-        cx: &mut Context<Self>,
-    ) {
-        self.animation_generation = self.animation_generation.wrapping_add(1);
-        let generation = self.animation_generation;
-        if cx.reduce_motion() {
+    fn start_reveal(&mut self, to: f32, cx: &mut Context<Self>) {
+        let from = self.visual_height;
+        if cx.reduce_motion() || (to - from).abs() < 0.5 {
+            self.visual_height = to;
+            self.reveal = None;
             self.animating = false;
-            self.pending_height = Some(final_height);
-            chrome::set_window_rect(window, to);
-            self.remember_geometry_bounds(to);
+            self.settle_pending = true;
             return;
         }
-        self.animating = true;
-        let Some(handle) = self.dock_window else {
-            self.animating = false;
-            return;
-        };
-        let distance = (f32::from(to.origin.y) - f32::from(from.origin.y)).abs()
-            + (f32::from(to.size.height) - f32::from(from.size.height)).abs();
-        let duration_ms =
+        let distance = (to - from).abs();
+        let duration =
             (ANIMATION_MIN_MS + distance * 0.22).clamp(ANIMATION_MIN_MS, ANIMATION_MAX_MS);
-        let started = std::time::Instant::now();
-        cx.spawn(async move |_this, cx| {
-            loop {
-                cx.background_executor().timer(ANIMATION_TICK).await;
-                let progress =
-                    (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - progress).powi(3);
-                let lerp = |a: f32, b: f32| a + (b - a) * eased;
-                let frame = Bounds::new(
-                    point(
-                        px(lerp(f32::from(from.origin.x), f32::from(to.origin.x))),
-                        px(lerp(f32::from(from.origin.y), f32::from(to.origin.y))),
-                    ),
-                    size(
-                        px(lerp(f32::from(from.size.width), f32::from(to.size.width))),
-                        px(lerp(f32::from(from.size.height), f32::from(to.size.height))),
-                    ),
-                );
-                let done = progress >= 1.0;
-                let updated = handle.update(cx, |dock, window, cx| {
-                    if dock.animation_generation != generation {
-                        return false;
-                    }
-                    if done {
-                        chrome::set_window_rect(window, to);
-                        dock.animating = false;
-                        dock.pending_height = Some(final_height);
-                        dock.logical_width = f32::from(to.size.width);
-                        dock.remember_geometry_bounds(to);
-                        cx.notify();
-                        return false;
-                    }
-                    chrome::set_window_rect(window, frame);
-                    cx.notify();
-                    true
-                });
-                if !matches!(updated, Ok(true)) || done {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let frames = ((duration / (1000.0 / 60.0)).ceil() as u32).max(1);
+        self.reveal = Some(Reveal { from, to, frame: 1, frames });
+        self.animating = true;
+    }
+
+    fn advance_reveal(&mut self, window: &mut Window) {
+        let Some(reveal) = self.reveal else { return };
+        let progress = (reveal.frame as f32 / reveal.frames as f32).clamp(0.0, 1.0);
+        let eased = if progress < 0.5 {
+            4.0 * progress * progress * progress
+        } else {
+            1.0 - (-2.0 * progress + 2.0).powi(3) / 2.0
+        };
+        self.visual_height = reveal.from + (reveal.to - reveal.from) * eased;
+        if reveal.frame >= reveal.frames {
+            self.visual_height = reveal.to;
+            self.reveal = None;
+            self.animating = false;
+            self.settle_pending = true;
+        } else {
+            self.reveal = Some(Reveal { frame: reveal.frame + 1, ..reveal });
+            window.request_animation_frame();
+        }
     }
 
     fn save_config(&mut self) {
@@ -630,10 +632,9 @@ impl DockView {
             return;
         }
         let bounds = window.bounds();
-        let x = f32::from(bounds.origin.x);
-        let y = f32::from(bounds.origin.y);
         let width = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
+        let y = self.collapsed_anchor_y(bounds);
+        let mut upward = self.expanded_upward;
         let content = self.content_height_for(self.active_plugin);
         let desired = if self.active_plugin.is_some() {
             content.max(120.0)
@@ -649,51 +650,80 @@ impl DockView {
             .unwrap_or(bounds);
         let area_top = f32::from(area.origin.y);
         let area_bottom = area_top + f32::from(area.size.height);
+        let space_above = (y + COLLAPSED_HEIGHT) - area_top;
         let space_below = area_bottom - y;
-        let space_above = (y + height) - area_top;
-        let (upward, target, target_y) = if space_below < desired && space_above > space_below {
-            let target = desired.min(space_above.max(COLLAPSED_HEIGHT));
-            (true, target, (y + height) - target)
+        // Starting from the collapsed, resting mini dock, decide the side from where
+        // the dock actually is on its current display (top of screen -> expand down).
+        // While expanded/animating the direction stays sticky.
+        if !self.expanded && !self.animating {
+            upward = space_above > space_below;
+            self.expanded_upward = upward;
+        }
+        let space = if upward {
+            space_above
         } else {
-            let target = desired.min(space_below.max(COLLAPSED_HEIGHT));
-            (false, target, y)
+            space_below
         };
+        let target = desired.min(space.max(COLLAPSED_HEIGHT));
+        let current_height = f32::from(bounds.size.height);
+        if current_height + 0.5 < target {
+            let anchor = Bounds::new(
+                point(px(f32::from(bounds.origin.x)), px(y)),
+                size(px(width), px(COLLAPSED_HEIGHT)),
+            );
+            chrome::set_window_rect(window, envelope_bounds(anchor, target, upward));
+            self.logical_height = target;
+        }
         self.expanded = true;
-        self.expanded_upward = upward;
         self.expanded_height = target;
         chrome::set_resize_state(true, upward);
-        self.pending_height = Some(target);
-        let target_bounds = Bounds::new(
-            point(px(x), px(target_y)),
-            size(px(width), px(target)),
-        );
-        self.animate_window_to(window, bounds, target_bounds, target, cx);
+        self.start_reveal(target, cx);
         cx.notify();
     }
 
-    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn collapse(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.expanded {
             return;
         }
-        let bounds = window.bounds();
-        let x = f32::from(bounds.origin.x);
-        let y = f32::from(bounds.origin.y);
-        let width = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
-        let target_y = if self.expanded_upward {
-            y + height - COLLAPSED_HEIGHT
-        } else {
-            y
-        };
         self.expanded = false;
         chrome::set_resize_state(false, self.expanded_upward);
-        self.pending_height = Some(COLLAPSED_HEIGHT);
-        let target_bounds = Bounds::new(
-            point(px(x), px(target_y)),
-            size(px(width), px(COLLAPSED_HEIGHT)),
-        );
-        self.animate_window_to(window, bounds, target_bounds, COLLAPSED_HEIGHT, cx);
+        self.start_reveal(COLLAPSED_HEIGHT, cx);
         cx.notify();
+    }
+
+    /// Top edge of the collapsed dock (the mini header) for the current bounds.
+    /// When expanded upward the header sits at the bottom of the window; when
+    /// expanded downward (or collapsed) it sits at the top.
+    fn collapsed_anchor_y(&self, bounds: Bounds<Pixels>) -> f32 {
+        if self.expanded_upward {
+            f32::from(bounds.origin.y) + f32::from(bounds.size.height) - COLLAPSED_HEIGHT
+        } else {
+            f32::from(bounds.origin.y)
+        }
+    }
+
+    /// Rect the native window should have when no transition is running: exactly the
+    /// visible dock strip, anchored to the same edge the reveal grows from.
+    fn settle_bounds(
+        &self,
+        window: &Window,
+    ) -> Option<(chrome::WindowTarget, Bounds<Pixels>)> {
+        let target = chrome::window_target(window)?;
+        let bounds = window.bounds();
+        let height = self.visual_height.max(COLLAPSED_HEIGHT);
+        let anchor_y = self.collapsed_anchor_y(bounds);
+        let top = if self.expanded_upward {
+            anchor_y + COLLAPSED_HEIGHT - height
+        } else {
+            anchor_y
+        };
+        Some((
+            target,
+            Bounds::new(
+                point(px(f32::from(bounds.origin.x)), px(top)),
+                size(px(f32::from(bounds.size.width)), px(height)),
+            ),
+        ))
     }
 
     fn toggle_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1329,10 +1359,12 @@ impl DockView {
             )
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
-                let height = f32::from(window.bounds().size.height);
+                let height = this.visual_height.max(COLLAPSED_HEIGHT);
                 let menu_height = (this.plugins.len() as f32 * 26.0 + 43.0).min(260.0);
                 let y = if this.expanded_upward {
-                    FOOTER_HEIGHT + 2.0
+                    let offset =
+                        (f32::from(window.bounds().size.height) - height).max(0.0);
+                    offset + FOOTER_HEIGHT + 2.0
                 } else {
                     (height - 36.0 - menu_height).max(8.0)
                 };
@@ -1587,15 +1619,46 @@ struct HeaderSummary {
 }
 
 impl Render for DockView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_initial_expand {
             self.pending_initial_expand = false;
-            self.expand(_window, cx);
+            self.expand(window, cx);
         }
+        self.advance_reveal(window);
+        if self.settle_pending {
+            self.settle_pending = false;
+            if let Some((target, rect)) = self.settle_bounds(window) {
+                cx.spawn(async move |_this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1))
+                        .await;
+                    chrome::set_window_rect_now(target, rect);
+                })
+                .detach();
+            }
+        }
+        let upward = self.expanded_upward;
+        let visual_height = self.visual_height.max(COLLAPSED_HEIGHT);
+        let visible_px = (visual_height * window.scale_factor()).round() as i32;
+        chrome::set_visible_height(visible_px, upward);
+        chrome::set_visible_region(window, visible_px, upward);
         let header = self.render_header(cx);
-        let mut root = div()
-            .id("dock-root")
-            .size_full()
+        // The content is laid out at its final expanded height and pinned to the
+        // stable edge. Expansion/collapse animates only the clipped viewport layer;
+        // the native window (the envelope) never moves or resizes, so no frame can
+        // be composed with stale geometry.
+        let stack_height = if self.shows_content() {
+            self.expanded_height
+                .max(self.visual_height)
+                .max(COLLAPSED_HEIGHT)
+        } else {
+            COLLAPSED_HEIGHT
+        };
+        let mut panel = div()
+            .id("dock-panel")
+            .absolute()
+            .w_full()
+            .h(px(stack_height))
             .flex()
             .flex_col()
             .rounded(radius::ROOT)
@@ -1608,17 +1671,15 @@ impl Render for DockView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.open_root_menu(event.position, window, cx);
                 }),
-            )
-            ;
+            );
+        panel = if upward {
+            panel.bottom_0()
+        } else {
+            panel.top_0()
+        };
 
         if self.shows_content() {
             let tiles = self.render_tiles(cx);
-            let upward = self.expanded_upward;
-            if upward {
-                // Pin the stack to the bottom edge so the header stays anchored while the
-                // window is still shorter than header + footer during an upward animation.
-                root = root.justify_end();
-            }
             let mut scroll = div()
                 .id("tiles-scroll")
                 .flex_1()
@@ -1636,14 +1697,31 @@ impl Render for DockView {
             };
             let footer = self.render_footer(cx);
             if upward {
-                root = root.child(footer).child(scroll).child(header);
+                panel = panel.child(footer).child(scroll).child(header);
             } else {
-                root = root.child(header).child(scroll).child(footer);
+                panel = panel.child(header).child(scroll).child(footer);
             }
         } else {
-            root = root.child(header);
+            panel = panel.child(header);
         }
 
-        root
+        let mut viewport = div()
+            .id("dock-viewport")
+            .absolute()
+            .w_full()
+            .h(px(visual_height))
+            .overflow_hidden()
+            .child(panel);
+        viewport = if upward {
+            viewport.bottom_0()
+        } else {
+            viewport.top_0()
+        };
+        div()
+            .id("dock-root")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(viewport)
     }
 }

@@ -7,3 +7,4 @@ venv/
 .dsh-acl-recovery/
 target_rs/
 config.tmp.json
+/.check_target

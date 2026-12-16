@@ -1,5 +1,11 @@
 use gpui::{Bounds, Pixels, Window, WindowBackgroundAppearance};
 
+#[derive(Clone, Copy)]
+pub struct WindowTarget {
+    hwnd: isize,
+    scale: f32,
+}
+
 pub fn backdrop() -> WindowBackgroundAppearance {
     WindowBackgroundAppearance::Transparent
 }
@@ -9,7 +15,7 @@ mod platform {
     use super::*;
     use raw_window_handle::RawWindowHandle;
     use std::mem::size_of;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::OnceLock;
     use std::sync::mpsc::{self, Sender};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -17,15 +23,18 @@ mod platform {
         DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
-    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, CreateRoundRectRgn, InvalidateRect, ScreenToClient, SetWindowRgn,
+        UpdateWindow,
+    };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTBOTTOM,
-        HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTTOP, HTTOPRIGHT,
-        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-        WM_NCHITTEST, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTTOP, HTTOPRIGHT, HTTRANSPARENT,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENTERSIZEMOVE,
+        WM_EXITSIZEMOVE, WM_NCHITTEST, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     struct RectCommand {
@@ -36,14 +45,47 @@ mod platform {
         height: i32,
     }
 
-    static RESIZE_TX: OnceLock<Sender<RectCommand>> = OnceLock::new();
+    static PENDING_RECT: OnceLock<Sender<RectCommand>> = OnceLock::new();
     static RESIZE_ENABLED: AtomicBool = AtomicBool::new(false);
     static EXPANDED_UPWARD: AtomicBool = AtomicBool::new(false);
     static NATIVE_RESIZING: AtomicBool = AtomicBool::new(false);
+    /// Visible layer height in physical pixels; everything outside it in the
+    /// envelope is transparent and must pass clicks through to the desktop.
+    static VISIBLE_HEIGHT: AtomicI32 = AtomicI32::new(0);
 
     pub fn set_resize_state(expanded: bool, upward: bool) {
         RESIZE_ENABLED.store(expanded, Ordering::Relaxed);
         EXPANDED_UPWARD.store(upward, Ordering::Relaxed);
+    }
+
+    pub fn set_visible_height(height_px: i32, upward: bool) {
+        VISIBLE_HEIGHT.store(height_px.max(1), Ordering::Relaxed);
+        EXPANDED_UPWARD.store(upward, Ordering::Relaxed);
+    }
+
+    /// Clip the fixed window to the currently visible dock strip. Using a window
+    /// region instead of transparent pixels means the hidden part of the envelope is
+    /// not composited at all (no backdrop/shadow ghost, and clicks pass through it).
+    pub fn set_visible_region(window: &Window, height_px: i32, upward: bool) {
+        let Some(hwnd) = hwnd_of(window) else { return };
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let mut rect = RECT::default();
+        if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
+            return;
+        }
+        let height = height_px.clamp(1, rect.bottom.max(1));
+        let (top, bottom) = if upward {
+            (rect.bottom - height, rect.bottom)
+        } else {
+            (0, height)
+        };
+        let radius = (12.0 * window.scale_factor()).round() as i32;
+        let region = unsafe {
+            CreateRoundRectRgn(0, top, rect.right.max(1), bottom, radius * 2, radius * 2)
+        };
+        if !region.is_invalid() {
+            let _ = unsafe { SetWindowRgn(hwnd, Some(region), true) };
+        }
     }
 
     pub fn is_native_resizing() -> bool {
@@ -67,6 +109,29 @@ mod platform {
             return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
         }
         if message == WM_NCHITTEST {
+            let mut point = POINT {
+                x: (lparam.0 & 0xffff) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+            };
+            let _ = unsafe { ScreenToClient(hwnd, &mut point) };
+            let mut rect = RECT::default();
+            let client_ok = unsafe { GetClientRect(hwnd, &mut rect) }.is_ok();
+            let upward = EXPANDED_UPWARD.load(Ordering::Relaxed);
+            let (visible_top, visible_bottom) = if client_ok {
+                let visible = VISIBLE_HEIGHT
+                    .load(Ordering::Relaxed)
+                    .clamp(1, rect.bottom.max(1));
+                if upward {
+                    (rect.bottom - visible, rect.bottom)
+                } else {
+                    (0, visible)
+                }
+            } else {
+                (0, i32::MAX)
+            };
+            if point.y < visible_top || point.y >= visible_bottom {
+                return LRESULT(HTTRANSPARENT as isize);
+            }
             let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
             let code = result.0 as u32;
             if !RESIZE_ENABLED.load(Ordering::Relaxed) {
@@ -75,20 +140,11 @@ mod platform {
                 }
                 return result;
             }
-            let mut point = POINT {
-                x: (lparam.0 & 0xffff) as i16 as i32,
-                y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
-            };
-            let _ = unsafe { ScreenToClient(hwnd, &mut point) };
-            let mut rect = RECT::default();
-            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok()
-                && point.x >= rect.right - 34
-            {
-                let upward = EXPANDED_UPWARD.load(Ordering::Relaxed);
-                if upward && point.y <= 34 {
+            if client_ok && point.x >= rect.right - 34 {
+                if upward && point.y <= visible_top + 34 {
                     return LRESULT(HTTOPRIGHT as isize);
                 }
-                if !upward && point.y >= rect.bottom - 34 {
+                if !upward && point.y >= visible_bottom - 34 {
                     return LRESULT(HTBOTTOMRIGHT as isize);
                 }
             }
@@ -97,8 +153,24 @@ mod platform {
         unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
 
+    fn hwnd_of(window: &Window) -> Option<isize> {
+        let handle =
+            <Window as raw_window_handle::HasWindowHandle>::window_handle(window).ok()?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return None;
+        };
+        Some(handle.hwnd.get())
+    }
+
+    pub fn window_target(window: &Window) -> Option<WindowTarget> {
+        Some(WindowTarget {
+            hwnd: hwnd_of(window)?,
+            scale: window.scale_factor(),
+        })
+    }
+
     fn resize_sender() -> &'static Sender<RectCommand> {
-        RESIZE_TX.get_or_init(|| {
+        PENDING_RECT.get_or_init(|| {
             let (tx, rx) = mpsc::channel::<RectCommand>();
             std::thread::Builder::new()
                 .name("window-resize".into())
@@ -116,7 +188,7 @@ mod platform {
                                 command.y,
                                 command.width,
                                 command.height,
-                                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
                             );
                         }
                     }
@@ -126,19 +198,68 @@ mod platform {
         })
     }
 
-    fn hwnd_of(window: &Window) -> Option<isize> {
-        let handle =
-            <Window as raw_window_handle::HasWindowHandle>::window_handle(window).ok()?;
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return None;
+    fn compute_rect(hwnd: isize, scale: f32, bounds: Bounds<Pixels>) -> RectCommand {
+        let window_hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        let mut client_origin = POINT { x: 0, y: 0 };
+        let have_rects = unsafe {
+            GetWindowRect(window_hwnd, &mut outer).is_ok()
+                && GetClientRect(window_hwnd, &mut client).is_ok()
+                && ClientToScreen(window_hwnd, &mut client_origin).as_bool()
         };
-        Some(handle.hwnd.get())
+        let (border_left, border_top, border_width, border_height) = if have_rects {
+            (
+                (client_origin.x - outer.left) as f32,
+                (client_origin.y - outer.top) as f32,
+                ((outer.right - outer.left) - (client.right - client.left)) as f32,
+                ((outer.bottom - outer.top) - (client.bottom - client.top)) as f32,
+            )
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+        let outer_x = f32::from(bounds.origin.x) * scale - border_left;
+        let outer_y = f32::from(bounds.origin.y) * scale - border_top;
+        let outer_width = f32::from(bounds.size.width) * scale + border_width;
+        let outer_height = f32::from(bounds.size.height) * scale + border_height;
+        RectCommand {
+            hwnd,
+            x: outer_x.round() as i32,
+            y: outer_y.round() as i32,
+            width: outer_width.round() as i32,
+            height: outer_height.round() as i32,
+        }
     }
 
-    pub fn configure(window: &Window) {
+    /// Apply a rect immediately on the calling (UI) thread and force the matching
+    /// frame to be drawn right away.
+    ///
+    /// The animation task calls this after its entity update returns, while the App
+    /// is no longer mutably borrowed, so the resulting WM_SIZE/WM_PAINT are handled
+    /// synchronously and geometry and content reach the compositor together.
+    pub fn set_window_rect_now(target: WindowTarget, bounds: Bounds<Pixels>) {
+        let command = compute_rect(target.hwnd, target.scale, bounds);
+        let hwnd = HWND(command.hwnd as *mut core::ffi::c_void);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                command.x,
+                command.y,
+                command.width,
+                command.height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = UpdateWindow(hwnd);
+        }
+    }
+
+    pub fn configure(window: &Window, content: Bounds<Pixels>) {
         let Some(hwnd) = hwnd_of(window) else {
             return;
         };
+        let scale = window.scale_factor();
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
             let _ = SetWindowSubclass(hwnd, Some(subclass_proc), 0x5044, 0);
@@ -166,6 +287,19 @@ mod platform {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            // Removing the thick frame enlarges the client area by the old invisible
+            // border (8px per side, 4px top/bottom), making the dock UI larger than the
+            // logical size GPUI laid it out for. Restore the outer rect to the original
+            // content rect now that the frame is gone.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                (f32::from(content.origin.x) * scale).round() as i32,
+                (f32::from(content.origin.y) * scale).round() as i32,
+                (f32::from(content.size.width) * scale).round() as i32,
+                (f32::from(content.size.height) * scale).round() as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -188,6 +322,15 @@ mod platform {
                 size_of_val(&nc_policy) as u32,
             );
             disable_accent(hwnd);
+        }
+    }
+
+    /// Clear any compositor accent/backdrop again (GPUI can re-apply it when the
+    /// window is shown). The envelope relies on unpainted pixels being truly
+    /// transparent, so a re-applied accent shows up as a large dark ghost.
+    pub fn clear_accent(window: &Window) {
+        if let Some(hwnd) = hwnd_of(window) {
+            disable_accent(HWND(hwnd as *mut core::ffi::c_void));
         }
     }
 
@@ -250,37 +393,7 @@ mod platform {
             return;
         };
         let scale = window.scale_factor();
-        let window_hwnd = HWND(hwnd as *mut core::ffi::c_void);
-        let mut outer = RECT::default();
-        let mut client = RECT::default();
-        let mut client_origin = POINT { x: 0, y: 0 };
-        let have_rects = unsafe {
-            GetWindowRect(window_hwnd, &mut outer).is_ok()
-                && GetClientRect(window_hwnd, &mut client).is_ok()
-                && ClientToScreen(window_hwnd, &mut client_origin).as_bool()
-        };
-        let (border_left, border_top, border_width, border_height) = if have_rects {
-            (
-                (client_origin.x - outer.left) as f32,
-                (client_origin.y - outer.top) as f32,
-                ((outer.right - outer.left) - (client.right - client.left)) as f32,
-                ((outer.bottom - outer.top) - (client.bottom - client.top)) as f32,
-            )
-        } else {
-            (0.0, 0.0, 0.0, 0.0)
-        };
-        let outer_x = f32::from(bounds.origin.x) * scale - border_left;
-        let outer_y = f32::from(bounds.origin.y) * scale - border_top;
-        let outer_width = f32::from(bounds.size.width) * scale + border_width;
-        let outer_height = f32::from(bounds.size.height) * scale + border_height;
-        let command = RectCommand {
-            hwnd,
-            x: outer_x.round() as i32,
-            y: outer_y.round() as i32,
-            width: outer_width.round() as i32,
-            height: outer_height.round() as i32,
-        };
-        let _ = resize_sender().send(command);
+        let _ = resize_sender().send(compute_rect(hwnd, scale, bounds));
     }
 
     /// Hide a window without destroying it yet. Used before removing popup menus so
@@ -301,20 +414,44 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub fn configure_window(window: &Window) {
-    platform::configure(window);
+pub fn configure_window(window: &Window, bounds: Bounds<Pixels>) {
+    platform::configure(window, bounds);
 }
 
 #[cfg(not(windows))]
-pub fn configure_window(_window: &Window) {}
+pub fn configure_window(_window: &Window, _bounds: Bounds<Pixels>) {}
+
+#[cfg(windows)]
+pub fn clear_accent(window: &Window) {
+    platform::clear_accent(window);
+}
+
+#[cfg(not(windows))]
+pub fn clear_accent(_window: &Window) {}
 
 #[cfg(windows)]
 pub fn set_resize_state(expanded: bool, upward: bool) {
     platform::set_resize_state(expanded, upward);
 }
 
+#[cfg(windows)]
+pub fn set_visible_height(height_px: i32, upward: bool) {
+    platform::set_visible_height(height_px, upward);
+}
+
 #[cfg(not(windows))]
 pub fn set_resize_state(_expanded: bool, _upward: bool) {}
+
+#[cfg(not(windows))]
+pub fn set_visible_height(_height_px: i32, _upward: bool) {}
+
+#[cfg(windows)]
+pub fn set_visible_region(window: &Window, height_px: i32, upward: bool) {
+    platform::set_visible_region(window, height_px, upward);
+}
+
+#[cfg(not(windows))]
+pub fn set_visible_region(_window: &Window, _height_px: i32, _upward: bool) {}
 
 #[cfg(windows)]
 pub fn is_native_resizing() -> bool {
@@ -335,6 +472,24 @@ pub fn set_window_rect(window: &mut Window, bounds: Bounds<Pixels>) {
 pub fn set_window_rect(window: &mut Window, bounds: Bounds<Pixels>) {
     window.resize(bounds.size);
 }
+
+#[cfg(windows)]
+pub fn window_target(window: &Window) -> Option<WindowTarget> {
+    platform::window_target(window)
+}
+
+#[cfg(not(windows))]
+pub fn window_target(_window: &Window) -> Option<WindowTarget> {
+    None
+}
+
+#[cfg(windows)]
+pub fn set_window_rect_now(target: WindowTarget, bounds: Bounds<Pixels>) {
+    platform::set_window_rect_now(target, bounds);
+}
+
+#[cfg(not(windows))]
+pub fn set_window_rect_now(_target: WindowTarget, _bounds: Bounds<Pixels>) {}
 
 #[cfg(windows)]
 pub fn hide_window(window: &Window) {

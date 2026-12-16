@@ -1,0 +1,20 @@
+{
+  "window": {
+    "geometry": [
+      1000.0,
+      1280.0,
+      440.0,
+      300.0
+    ],
+    "expanded": true,
+    "manual_height": false,
+    "pills": {
+      "vpn": true,
+      "gpu": true,
+      "system": true,
+      "obs": true,
+      "display": true
+    },
+    "display": "78692035-3a04-52f3-a2bf-1133155ae828"
+  }
+}
