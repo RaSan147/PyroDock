@@ -8,6 +8,7 @@ mod theme;
 mod widgets;
 mod window;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -29,11 +30,16 @@ fn main() {
         .with_target(false)
         .init();
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("failed to start tokio runtime");
+    // GPUI drops the launch callback once it has opened the window, so a runtime merely
+    // captured by that callback would be shut down immediately, cancelling the OBS worker.
+    // Leak it so background tasks (OBS WebSocket polling) live for the whole process.
+    let runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("failed to start tokio runtime"),
+    ));
 
     let config = Rc::new(RefCell::new(Config::load(Config::default_path())));
     let hotkey_queue = Arc::new(Mutex::new(Vec::new()));
@@ -42,9 +48,24 @@ fn main() {
     application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            let (bounds, expanded_height) = window::restore_geometry(&config.borrow(), cx);
+            let fonts = vec![Cow::Borrowed(
+                &include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf")[..],
+            )];
+            if let Err(error) = cx.text_system().add_fonts(fonts) {
+                tracing::warn!(%error, "failed to load embedded IBM Plex Sans");
+            }
+            let (bounds, expanded_height, display_id) =
+                window::restore_geometry(&config.borrow(), cx);
             let focus_handle = cx.focus_handle();
-            let all_plugins = plugins::all(Rc::clone(&config), runtime.handle(), focus_handle);
+            let obs_url_focus = cx.focus_handle();
+            let obs_key_focus = cx.focus_handle();
+            let all_plugins = plugins::all(
+                Rc::clone(&config),
+                runtime.handle(),
+                focus_handle,
+                obs_url_focus,
+                obs_key_focus,
+            );
             let view_config = Rc::clone(&config);
             let view_hotkeys = Arc::clone(&hotkey_queue);
 
@@ -63,6 +84,7 @@ fn main() {
                     window_background: chrome::backdrop(),
                     app_id: Some("powerdock".into()),
                     window_min_size: Some(gpui::size(gpui::px(320.), gpui::px(50.))),
+                    display_id,
                     ..Default::default()
                 },
                 move |window, cx| {

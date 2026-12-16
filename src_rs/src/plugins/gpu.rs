@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context};
@@ -44,7 +44,7 @@ struct GpuState {
     available: bool,
     devices: Vec<GpuSnap>,
     mode: GpuMode,
-    history: VecDeque<(f32, f32)>,
+    history: VecDeque<(Instant, f32, f32)>,
 }
 
 pub struct GpuPlugin {
@@ -62,7 +62,7 @@ impl GpuPlugin {
             available: true,
             devices: Vec::new(),
             mode,
-            history: VecDeque::with_capacity(30),
+            history: VecDeque::with_capacity(widgets::HISTORY_LEN),
         }));
         let trigger = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
@@ -89,7 +89,8 @@ impl GpuPlugin {
                 }
                 loop {
                     let mut waited = 0u64;
-                    while waited < 2000 && !thread_stop.load(Ordering::Relaxed) {
+                    let interval = widgets::SAMPLE_INTERVAL.as_millis() as u64;
+                    while waited < interval && !thread_stop.load(Ordering::Relaxed) {
                         if thread_trigger.swap(false, Ordering::Relaxed) {
                             break;
                         }
@@ -127,8 +128,8 @@ impl GpuPlugin {
                     if let Ok(mut state) = thread_state.lock() {
                         state.available = true;
                         state.devices = devices;
-                        state.history.push_back(values);
-                        while state.history.len() > 30 {
+                        state.history.push_back((Instant::now(), values.0, values.1));
+                        while state.history.len() > widgets::HISTORY_LEN {
                             state.history.pop_front();
                         }
                     }
@@ -351,13 +352,13 @@ impl Plugin for GpuPlugin {
     }
 
     fn render_detail(&self, _cx: &mut Context<DockView>) -> AnyElement {
-        let samples: Vec<(f32, f32)> = self
+        let samples: Vec<(Instant, f32, f32)> = self
             .state
             .lock()
             .map(|s| s.history.iter().copied().collect())
             .unwrap_or_default();
-        let gpu: Vec<f32> = samples.iter().map(|s| s.0).collect();
-        let vram: Vec<f32> = samples.iter().map(|s| s.1).collect();
+        let gpu_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.1)).collect();
+        let vram_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.2)).collect();
         gpui::div()
             .flex()
             .flex_col()
@@ -370,7 +371,10 @@ impl Plugin for GpuPlugin {
                     .child(label("VRAM", color::WARNING)),
             )
             .child(widgets::chart(
-                vec![(gpu, color::ACCENT), (vram, color::WARNING)],
+                vec![
+                    widgets::ChartSeries::new(gpu_samples, color::ACCENT),
+                    widgets::ChartSeries::new(vram_samples, color::WARNING),
+                ],
                 52.0,
             ))
             .into_any_element()

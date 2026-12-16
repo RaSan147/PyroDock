@@ -16,12 +16,19 @@ pub fn all(
     config: Rc<RefCell<Config>>,
     runtime: &tokio::runtime::Handle,
     focus_handle: FocusHandle,
+    obs_url_focus: FocusHandle,
+    obs_key_focus: FocusHandle,
 ) -> Vec<Box<dyn Plugin>> {
     let mut plugins: Vec<Box<dyn Plugin>> = vec![
         Box::new(vpn::VpnPlugin::new()),
         Box::new(gpu::GpuPlugin::new(config.clone())),
         Box::new(system::SystemPlugin::new()),
-        Box::new(obs::ObsPlugin::new(config.clone(), runtime)),
+        Box::new(obs::ObsPlugin::new(
+            config.clone(),
+            runtime,
+            obs_url_focus,
+            obs_key_focus,
+        )),
         Box::new(currency::CurrencyPlugin::new(config.clone(), focus_handle)),
         Box::new(display::DisplayPlugin::new()),
     ];

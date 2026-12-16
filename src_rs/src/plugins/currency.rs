@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton};
+use gpui::{AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::Value;
 
@@ -35,8 +35,7 @@ struct CurrencyState {
 pub struct CurrencyPlugin {
     config: Rc<std::cell::RefCell<Config>>,
     state: Arc<Mutex<CurrencyState>>,
-    focus_handle: FocusHandle,
-    draft: String,
+    amount: widgets::TextInput,
 }
 
 impl CurrencyPlugin {
@@ -55,12 +54,13 @@ impl CurrencyPlugin {
             amount,
             ..Default::default()
         }));
-        let draft = amount.map(format_amount_plain).unwrap_or_default();
+        let amount_text = amount.map(format_amount_plain).unwrap_or_default();
+        let amount = widgets::TextInput::new(focus_handle, "Amount", widgets::InputMode::Decimal)
+            .with_text(amount_text);
         let plugin = Self {
             config,
             state: Arc::clone(&state),
-            focus_handle,
-            draft,
+            amount,
         };
         load_currencies(Arc::clone(&state));
         request_rate(Arc::clone(&state));
@@ -79,9 +79,6 @@ impl CurrencyPlugin {
         plugin
     }
 
-    fn selected_source(&self) -> String {
-        self.state.lock().map(|s| s.from.clone()).unwrap_or_default()
-    }
 }
 
 impl Plugin for CurrencyPlugin {
@@ -269,43 +266,9 @@ impl Plugin for CurrencyPlugin {
                 },
             )
         };
-        let amount_text = if self.draft.is_empty() {
-            "Amount".to_string()
-        } else {
-            self.draft.clone()
-        };
-        let amount_color = if self.draft.is_empty() {
-            color::TEXT_MUTED
-        } else {
-            color::TEXT_PRIMARY
-        };
-        let amount_field = gpui::div()
-            .id("currency-amount")
-            .w(gpui::px(72.))
-            .px(gpui::px(6.))
-            .py(gpui::px(2.))
-            .rounded(gpui::px(6.))
-            .border_1()
-            .border_color(color::ACTION_BORDER)
-            .bg(color::BTN_BG)
-            .cursor(CursorStyle::IBeam)
-            .track_focus(&self.focus_handle)
-            .focus(|style| style.border_color(color::ACCENT))
-            .text_size(gpui::px(10.5))
-            .text_color(amount_color)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _event, window, cx| {
-                    cx.stop_propagation();
-                    this.focus_plugin_input("currency", window, cx);
-                }),
-            )
-            .on_key_down(cx.listener(
-                |this, event: &KeyDownEvent, _window, cx| {
-                    this.plugin_key_input("currency", event, cx);
-                },
-            ))
-            .child(amount_text);
+        let amount_field =
+            widgets::text_field(cx, "currency", "", "currency-amount", &self.amount)
+                .w(gpui::px(72.));
         gpui::div()
             .flex()
             .items_center()
@@ -324,54 +287,30 @@ impl Plugin for CurrencyPlugin {
     }
 
     fn input_focus(&self) -> Option<FocusHandle> {
-        Some(self.focus_handle.clone())
+        Some(self.amount.focus_handle())
     }
 
-    fn text_input(&mut self, event: &KeyDownEvent, _cx: &mut Context<DockView>) {
-        match event.keystroke.key.as_str() {
-            "backspace" => {
-                self.draft.pop();
-            }
-            "delete" => {
-                self.draft.clear();
-            }
-            "escape" => {
-                self.draft = self
-                    .state
+    fn text_input(&mut self, event: &KeyDownEvent, cx: &mut Context<DockView>) {
+        let outcome = self.amount.handle_key(event, cx);
+        if outcome.cancelled {
+            self.amount.set_text(
+                self.state
                     .lock()
                     .ok()
                     .and_then(|state| state.amount)
                     .map(format_amount_plain)
-                    .unwrap_or_default();
-                return;
-            }
-            "enter" => return,
-            _ => {
-                if let Some(text) = event.keystroke.key_char.as_deref() {
-                    if text.len() == 1 {
-                        let ch = text.chars().next().unwrap();
-                        if ch.is_ascii_digit() || ch == '.' {
-                            let dot_count = self.draft.matches('.').count();
-                            let decimal_digits = self
-                                .draft
-                                .split_once('.')
-                                .map(|(_, decimals)| decimals.len())
-                                .unwrap_or(0);
-                            if ch != '.' || (dot_count == 0 && !self.draft.is_empty()) {
-                                if ch == '.' || decimal_digits < 12 {
-                                    self.draft.push(ch);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+                    .unwrap_or_default(),
+            );
+            return;
         }
-
-        let parsed = if self.draft.is_empty() {
+        if outcome.submitted || !outcome.changed {
+            return;
+        }
+        let draft = self.amount.text().to_string();
+        let parsed = if draft.is_empty() {
             None
         } else {
-            Decimal::from_str_exact(&self.draft)
+            Decimal::from_str_exact(&draft)
                 .ok()
                 .filter(|value| *value >= Decimal::ZERO)
         };

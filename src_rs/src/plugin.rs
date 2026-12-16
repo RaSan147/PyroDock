@@ -138,6 +138,7 @@ pub trait Plugin {
         None
     }
     fn text_input(&mut self, _event: &KeyDownEvent, _cx: &mut Context<DockView>) {}
+    fn tick(&mut self, _cx: &mut Context<DockView>) {}
     fn dispose(&mut self) {}
 }
 

@@ -26,7 +26,7 @@ struct Snapshot {
 struct SystemState {
     available: bool,
     snapshot: Option<Snapshot>,
-    history: VecDeque<(f32, f32, f64)>,
+    history: VecDeque<(Instant, f32, f32, f64)>,
 }
 
 pub struct SystemPlugin {
@@ -41,7 +41,7 @@ impl SystemPlugin {
         let state = Arc::new(std::sync::Mutex::new(SystemState {
             available: true,
             snapshot: None,
-            history: VecDeque::with_capacity(30),
+            history: VecDeque::with_capacity(widgets::HISTORY_LEN),
         }));
         let trigger = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
@@ -74,7 +74,8 @@ impl SystemPlugin {
                 loop {
                     // Sleep in small slices so refresh requests feel immediate.
                     let mut waited = 0u64;
-                    while waited < 2000 && !thread_stop.load(Ordering::Relaxed) {
+                    let interval = widgets::SAMPLE_INTERVAL.as_millis() as u64;
+                    while waited < interval && !thread_stop.load(Ordering::Relaxed) {
                         if thread_trigger.swap(false, Ordering::Relaxed) {
                             break;
                         }
@@ -126,11 +127,12 @@ impl SystemPlugin {
                     if let Ok(mut state) = thread_state.lock() {
                         state.snapshot = Some(snapshot.clone());
                         state.history.push_back((
+                            now,
                             snapshot.cpu_percent,
                             snapshot.ram_percent,
                             snapshot.net_down_bps + snapshot.net_up_bps,
                         ));
-                        while state.history.len() > 30 {
+                        while state.history.len() > widgets::HISTORY_LEN {
                             state.history.pop_front();
                         }
                     }
@@ -242,17 +244,20 @@ impl Plugin for SystemPlugin {
 
     fn render_detail(&self, _cx: &mut Context<DockView>) -> AnyElement {
         let state = self.state.lock().ok();
-        let samples: Vec<(f32, f32, f64)> = state
+        let samples: Vec<(Instant, f32, f32, f64)> = state
             .as_ref()
             .map(|s| s.history.iter().copied().collect())
             .unwrap_or_default();
         let peak = samples
             .iter()
-            .map(|s| s.2)
+            .map(|s| s.3)
             .fold(1024.0 * 100.0, f64::max);
-        let cpu: Vec<f32> = samples.iter().map(|s| s.0).collect();
-        let ram: Vec<f32> = samples.iter().map(|s| s.1).collect();
-        let net: Vec<f32> = samples.iter().map(|s| (s.2 * 100.0 / peak) as f32).collect();
+        let cpu_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.1)).collect();
+        let ram_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.2)).collect();
+        let net_samples: Vec<(Instant, f32)> = samples
+            .iter()
+            .map(|s| (s.0, (s.3 * 100.0 / peak) as f32))
+            .collect();
 
         let labels = gpui::div()
             .flex()
@@ -267,9 +272,9 @@ impl Plugin for SystemPlugin {
             .child(labels)
             .child(widgets::chart(
                 vec![
-                    (cpu, color::ACCENT),
-                    (ram, color::WARNING),
-                    (net, color::SUCCESS),
+                    widgets::ChartSeries::new(cpu_samples, color::ACCENT),
+                    widgets::ChartSeries::new(ram_samples, color::WARNING),
+                    widgets::ChartSeries::new(net_samples, color::SUCCESS),
                 ],
                 52.0,
             ))

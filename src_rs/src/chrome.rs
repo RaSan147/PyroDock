@@ -17,7 +17,7 @@ mod platform {
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         DwmSetWindowAttribute,
     };
-    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
@@ -158,36 +158,40 @@ mod platform {
 
     /// Move/resize a window so its *content* ends up at `bounds`.
     ///
-    /// `Window::bounds()` is content geometry, while `SetWindowPos` works on the outer
-    /// window rectangle. Measuring the current border offset keeps repeated expand/collapse
-    /// cycles from shaving the width down.
+    /// The frame offset is measured from the live client/window rectangles instead of
+    /// GPUI's cached `Window::bounds()`. The animation sends asynchronous resize commands,
+    /// so cached bounds can lag a frame behind; using them here fed that lag back into the
+    /// next frame's offset, which made animated moves drift and blow up the window size
+    /// around DPI changes.
     pub fn set_window_rect(window: &mut Window, bounds: Bounds<Pixels>) {
         let Some(hwnd) = hwnd_of(window) else {
             window.resize(bounds.size);
             return;
         };
         let scale = window.scale_factor();
-        let current = window.bounds();
+        let window_hwnd = HWND(hwnd as *mut core::ffi::c_void);
         let mut outer = RECT::default();
-        let have_outer = unsafe { GetWindowRect(HWND(hwnd as *mut core::ffi::c_void), &mut outer).is_ok() };
-        let (border_left, border_top, border_width, border_height) = if have_outer {
-            let outer_x = outer.left as f32 / scale;
-            let outer_y = outer.top as f32 / scale;
-            let outer_width = (outer.right - outer.left) as f32 / scale;
-            let outer_height = (outer.bottom - outer.top) as f32 / scale;
+        let mut client = RECT::default();
+        let mut client_origin = POINT { x: 0, y: 0 };
+        let have_rects = unsafe {
+            GetWindowRect(window_hwnd, &mut outer).is_ok()
+                && GetClientRect(window_hwnd, &mut client).is_ok()
+                && ClientToScreen(window_hwnd, &mut client_origin).as_bool()
+        };
+        let (border_left, border_top, border_width, border_height) = if have_rects {
             (
-                f32::from(current.origin.x) - outer_x,
-                f32::from(current.origin.y) - outer_y,
-                outer_width - f32::from(current.size.width),
-                outer_height - f32::from(current.size.height),
+                (client_origin.x - outer.left) as f32,
+                (client_origin.y - outer.top) as f32,
+                ((outer.right - outer.left) - (client.right - client.left)) as f32,
+                ((outer.bottom - outer.top) - (client.bottom - client.top)) as f32,
             )
         } else {
             (0.0, 0.0, 0.0, 0.0)
         };
-        let outer_x = (f32::from(bounds.origin.x) - border_left) * scale;
-        let outer_y = (f32::from(bounds.origin.y) - border_top) * scale;
-        let outer_width = (f32::from(bounds.size.width) + border_width) * scale;
-        let outer_height = (f32::from(bounds.size.height) + border_height) * scale;
+        let outer_x = f32::from(bounds.origin.x) * scale - border_left;
+        let outer_y = f32::from(bounds.origin.y) * scale - border_top;
+        let outer_width = f32::from(bounds.size.width) * scale + border_width;
+        let outer_height = f32::from(bounds.size.height) * scale + border_height;
         let command = RectCommand {
             hwnd,
             x: outer_x.round() as i32,

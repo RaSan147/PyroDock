@@ -30,6 +30,8 @@ argument to use a file other than `config.json` in the working directory.
   remembers a manual height (`window.manual_height`).
 - A footer settings button opens the pill visibility menu as a popup; the
   header pill bar right-click opens the same menu.
+- Perf charts (GPU, System) sample once per second and ease between samples with
+  a one-sample delay while the dock is open.
 - Plugins: GPU (NVML), System (CPU/RAM/network with sparklines), Currency
   (Frankfurter rates, typed amount, popup currency selector, clipboard copy),
   OBS (obws WebSocket polling and controls), VPN (WARP/OpenVPN discovery and
@@ -43,12 +45,18 @@ argument to use a file other than `config.json` in the working directory.
 
 ## Intentional differences from the Python app
 
-- v0 uses instant expand/collapse (no geometry animation).
+- Expand/collapse is geometry-animated (ease-out, ~140-240 ms) with the content
+  kept mounted during the transition so tiles and charts are clipped smoothly
+  instead of popping in or vanishing.
 - Currency selection uses a compact scrolling popup list; the amount is a
   focused text field rather than a Qt line edit. Missing selections do not
   render placeholder instructions.
-- OBS connection settings (`obs.host`, `obs.port`, `obs.password`) are read
-  from `config.json`; there is no modal password dialog yet.
+- The OBS tile has inline WebSocket URL and key fields; Connect/Enter saves
+  `obs.url` (plus `obs.host`/`obs.port`) and `obs.password` and reconnects.
+  For local OBS (`127.0.0.1`/`localhost`), if the saved key is stale the dock
+  retries with the password from OBS's own `obs-websocket/config.json` and
+  writes it back to the dock config.
+  Only `ws://` URLs are supported (the `obws` dependency is built without TLS).
 - Display brightness/contrast use draggable sliders.
 - VPN profile selection cycles through the discovered OpenVPN profiles.
 - The display hotkeys use `RegisterHotKey` (one press per step), not the

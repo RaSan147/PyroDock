@@ -75,6 +75,9 @@ pub mod radius {
 pub mod font {
     use super::*;
     pub const FAMILY: &str = "Segoe UI";
+    /// IBM Plex Sans has tabular digits (and figure space) in every weight, so
+    /// right-aligned dynamic numbers do not change the width of their container.
+    pub const PILL_FAMILY: &str = "IBM Plex Sans Medium";
     pub const TITLE_SIZE: Pixels = px(12.);
     pub const SUBTITLE_SIZE: Pixels = px(10.5);
     pub const PILL_SIZE: Pixels = px(10.);

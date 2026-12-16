@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Subscription, TaskExt, Window,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DisplayId, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Subscription, TaskExt, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size, svg,
 };
@@ -27,6 +27,9 @@ const DEFAULT_WIDTH: f32 = 440.0;
 const MAX_WIDTH: f32 = 680.0;
 const FOOTER_HEIGHT: f32 = 32.0;
 const TILE_BASE_HEIGHT: f32 = 54.0;
+const ANIMATION_TICK: Duration = Duration::from_millis(8);
+const ANIMATION_MIN_MS: f32 = 140.0;
+const ANIMATION_MAX_MS: f32 = 240.0;
 
 #[derive(Clone)]
 enum MenuCommand {
@@ -86,10 +89,22 @@ pub struct DockView {
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
     hotkey_queue: Arc<Mutex<Vec<i32>>>,
+    /// Set while the expand/collapse geometry animation is running.
+    animating: bool,
+    /// Incremented whenever a new animation starts so stale animation tasks stop.
+    animation_generation: u64,
+    /// Scale factor last seen for this window, used to detect monitor DPI changes.
+    last_scale_factor: f32,
+    /// Logical width the dock should keep when it is moved between monitors.
+    logical_width: f32,
 }
 
-pub fn restore_geometry(config: &Config, cx: &App) -> (Bounds<Pixels>, f32) {
+pub fn restore_geometry(
+    config: &Config,
+    cx: &App,
+) -> (Bounds<Pixels>, f32, Option<DisplayId>) {
     let primary = cx.primary_display();
+    let primary_id = primary.as_ref().map(|display| display.id());
     let default_area = primary
         .as_ref()
         .map(|display| display.visible_bounds())
@@ -101,14 +116,14 @@ pub fn restore_geometry(config: &Config, cx: &App) -> (Bounds<Pixels>, f32) {
 
     let saved = config.get(&["window", "geometry"]).and_then(Value::as_array);
     let Some(saved) = saved.filter(|array| array.len() == 4) else {
-        return (default_bounds, 0.0);
+        return (default_bounds, 0.0, primary_id);
     };
     let numbers: Vec<f32> = saved
         .iter()
         .filter_map(|value| value.as_f64().map(|n| n as f32))
         .collect();
     if numbers.len() != 4 {
-        return (default_bounds, 0.0);
+        return (default_bounds, 0.0, primary_id);
     }
     let (x, y, width, height) = (numbers[0], numbers[1], numbers[2], numbers[3]);
     let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
@@ -117,26 +132,47 @@ pub fn restore_geometry(config: &Config, cx: &App) -> (Bounds<Pixels>, f32) {
     } else {
         0.0
     };
+    let displays = cx.displays();
+    let saved_display = config
+        .get(&["window", "display"])
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let center = point(px(x + width / 2.0), px(y + COLLAPSED_HEIGHT / 2.0));
-    let visible = cx.displays().iter().any(|display| {
-        let area = display.visible_bounds();
-        let left = f32::from(area.origin.x);
-        let top = f32::from(area.origin.y);
-        let right = left + f32::from(area.size.width);
-        let bottom = top + f32::from(area.size.height);
-        let cx = f32::from(center.x);
-        let cy = f32::from(center.y);
-        cx >= left && cx < right && cy >= top && cy < bottom
-    });
-    if !visible {
-        return (default_bounds, 0.0);
-    }
+    let display = saved_display
+        .as_deref()
+        .and_then(|wanted| {
+            displays.iter().find(|display| {
+                display
+                    .uuid()
+                    .ok()
+                    .map(|uuid| uuid.to_string())
+                    .as_deref()
+                    == Some(wanted)
+            })
+        })
+        .or_else(|| {
+            displays.iter().find(|display| {
+                let area = display.visible_bounds();
+                let left = f32::from(area.origin.x);
+                let top = f32::from(area.origin.y);
+                let right = left + f32::from(area.size.width);
+                let bottom = top + f32::from(area.size.height);
+                let cx = f32::from(center.x);
+                let cy = f32::from(center.y);
+                cx >= left && cx < right && cy >= top && cy < bottom
+            })
+        })
+        .cloned();
+    let Some(display) = display else {
+        return (default_bounds, 0.0, primary_id);
+    };
     (
         Bounds::new(
             point(px(x), px(y)),
             size(px(width), px(COLLAPSED_HEIGHT)),
         ),
         expanded_height,
+        Some(display.id()),
     )
 }
 
@@ -163,6 +199,9 @@ impl DockView {
                 let updated = handle.update(cx, |dock, window, cx| {
                     if !window.is_window_active() && dock.menu_window_count == 0 {
                         dock.collapse(window, cx);
+                    }
+                    for plugin in dock.plugins.iter_mut() {
+                        plugin.tick(cx);
                     }
                     if !chrome::is_native_resizing() {
                         dock.save_config();
@@ -209,6 +248,25 @@ impl DockView {
         })
         .detach();
 
+        // Charts ease toward the newest sample over a full sample interval, so repaint
+        // them at ~30 fps while the dock is open.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let updated = this.update(cx, |this, cx| {
+                    if this.shows_content() {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let expanded_height_manual = config
             .borrow()
             .get_bool(&["window", "manual_height"])
@@ -229,6 +287,10 @@ impl DockView {
             subscriptions: Vec::new(),
             pending_initial_expand: false,
             hotkey_queue,
+            animating: false,
+            animation_generation: 0,
+            last_scale_factor: 1.0,
+            logical_width: DEFAULT_WIDTH,
         }
     }
 
@@ -236,8 +298,10 @@ impl DockView {
         chrome::configure_window(window);
         self.dock_window = window.window_handle().downcast::<DockView>();
         chrome::set_resize_state(false, self.expanded_upward);
-        let bounds_subscription = cx.observe_window_bounds(window, |this, window, _cx| {
-            this.on_window_bounds_changed(window);
+        self.last_scale_factor = window.scale_factor();
+        self.logical_width = f32::from(window.bounds().size.width);
+        let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            this.on_window_bounds_changed(window, cx);
         });
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.menu_window_count == 0 {
@@ -282,12 +346,51 @@ impl DockView {
         cx.notify();
     }
 
-    fn on_window_bounds_changed(&mut self, window: &mut Window) {
+    fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &App) {
+        // The animation drives the window rect itself; ignore intermediate bounds.
+        if self.animating {
+            return;
+        }
         let bounds = window.bounds();
+        let scale = window.scale_factor();
+        if (scale - self.last_scale_factor).abs() > 0.001 {
+            self.last_scale_factor = scale;
+            // Windows may keep the physical size across a DPI change, which turns into a
+            // bigger logical size on the lower-DPI monitor. Re-apply our intended logical
+            // size instead of remembering that inflated geometry.
+            let current_width = f32::from(bounds.size.width);
+            let current_height = f32::from(bounds.size.height);
+            let target_width = self.logical_width;
+            let target_height = if self.expanded {
+                self.expanded_height.max(MIN_EXPANDED_HEIGHT)
+            } else {
+                COLLAPSED_HEIGHT
+            };
+            if (current_width - target_width).abs() > 0.5
+                || (current_height - target_height).abs() > 0.5
+            {
+                let x = f32::from(bounds.origin.x);
+                let y = f32::from(bounds.origin.y);
+                let target_y = if self.expanded && self.expanded_upward {
+                    y + current_height - target_height
+                } else {
+                    y
+                };
+                let target = Bounds::new(
+                    point(px(x), px(target_y)),
+                    size(px(target_width), px(target_height)),
+                );
+                self.pending_height = Some(target_height);
+                chrome::set_window_rect(window, target);
+                self.remember_geometry_bounds(target);
+                return;
+            }
+        }
         let x = f32::from(bounds.origin.x);
         let y = f32::from(bounds.origin.y);
         let width = f32::from(bounds.size.width);
         let height = f32::from(bounds.size.height);
+        self.logical_width = width;
 
         if let Some(expected) = self.pending_height {
             if (height - expected).abs() <= 1.0 {
@@ -343,12 +446,37 @@ impl DockView {
         }
 
         self.remember_geometry(window);
+        self.remember_display(window, cx);
     }
 
     fn remember_geometry(&mut self, window: &Window) {
-        let bounds = window.bounds();
+        self.remember_geometry_bounds(window.bounds());
+    }
+
+    fn remember_display(&mut self, window: &Window, cx: &App) {
+        let Some(display) = window.display(cx) else {
+            return;
+        };
+        let Ok(uuid) = display.uuid() else {
+            return;
+        };
+        self.config
+            .borrow_mut()
+            .set(&["window", "display"], Value::String(uuid.to_string()));
+    }
+
+    fn remember_geometry_bounds(&mut self, bounds: Bounds<Pixels>) {
         let x = f64::from(f32::from(bounds.origin.x));
-        let y = f64::from(f32::from(bounds.origin.y));
+        let y_raw = f32::from(bounds.origin.y);
+        let height_raw = f32::from(bounds.size.height);
+        // Always persist the collapsed header position as the anchor, even while the
+        // window is expanded upward, so a restart re-opens the header where the user left it.
+        let anchor_y = if self.expanded_upward && self.shows_content() {
+            y_raw + height_raw - COLLAPSED_HEIGHT
+        } else {
+            y_raw
+        };
+        let y = f64::from(anchor_y);
         let width = f64::from(f32::from(bounds.size.width));
         let height = f64::from(if self.expanded_height > 0.0 {
             self.expanded_height
@@ -365,6 +493,84 @@ impl DockView {
                 Value::from(height),
             ]),
         );
+    }
+
+    /// Whether the tiles/footer should be part of the render tree.
+    ///
+    /// The content stays mounted while collapsing so the window can clip it
+    /// smoothly instead of having it vanish on the first animated frame.
+    fn shows_content(&self) -> bool {
+        self.expanded || self.animating
+    }
+
+    fn animate_window_to(
+        &mut self,
+        window: &mut Window,
+        from: Bounds<Pixels>,
+        to: Bounds<Pixels>,
+        final_height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.animation_generation = self.animation_generation.wrapping_add(1);
+        let generation = self.animation_generation;
+        if cx.reduce_motion() {
+            self.animating = false;
+            self.pending_height = Some(final_height);
+            chrome::set_window_rect(window, to);
+            self.remember_geometry_bounds(to);
+            return;
+        }
+        self.animating = true;
+        let Some(handle) = self.dock_window else {
+            self.animating = false;
+            return;
+        };
+        let distance = (f32::from(to.origin.y) - f32::from(from.origin.y)).abs()
+            + (f32::from(to.size.height) - f32::from(from.size.height)).abs();
+        let duration_ms =
+            (ANIMATION_MIN_MS + distance * 0.22).clamp(ANIMATION_MIN_MS, ANIMATION_MAX_MS);
+        let started = std::time::Instant::now();
+        cx.spawn(async move |_this, cx| {
+            loop {
+                cx.background_executor().timer(ANIMATION_TICK).await;
+                let progress =
+                    (started.elapsed().as_secs_f32() * 1000.0 / duration_ms).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                let lerp = |a: f32, b: f32| a + (b - a) * eased;
+                let frame = Bounds::new(
+                    point(
+                        px(lerp(f32::from(from.origin.x), f32::from(to.origin.x))),
+                        px(lerp(f32::from(from.origin.y), f32::from(to.origin.y))),
+                    ),
+                    size(
+                        px(lerp(f32::from(from.size.width), f32::from(to.size.width))),
+                        px(lerp(f32::from(from.size.height), f32::from(to.size.height))),
+                    ),
+                );
+                let done = progress >= 1.0;
+                let updated = handle.update(cx, |dock, window, cx| {
+                    if dock.animation_generation != generation {
+                        return false;
+                    }
+                    if done {
+                        chrome::set_window_rect(window, to);
+                        dock.animating = false;
+                        dock.pending_height = Some(final_height);
+                        dock.logical_width = f32::from(to.size.width);
+                        dock.remember_geometry_bounds(to);
+                        cx.notify();
+                        return false;
+                    }
+                    chrome::set_window_rect(window, frame);
+                    cx.notify();
+                    true
+                });
+                if !matches!(updated, Ok(true)) || done {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn save_config(&mut self) {
@@ -459,13 +665,11 @@ impl DockView {
         self.expanded_height = target;
         chrome::set_resize_state(true, upward);
         self.pending_height = Some(target);
-        chrome::set_window_rect(
-            window,
-            Bounds::new(
-                point(px(x), px(target_y)),
-                size(px(width), px(target)),
-            ),
+        let target_bounds = Bounds::new(
+            point(px(x), px(target_y)),
+            size(px(width), px(target)),
         );
+        self.animate_window_to(window, bounds, target_bounds, target, cx);
         cx.notify();
     }
 
@@ -486,13 +690,11 @@ impl DockView {
         self.expanded = false;
         chrome::set_resize_state(false, self.expanded_upward);
         self.pending_height = Some(COLLAPSED_HEIGHT);
-        chrome::set_window_rect(
-            window,
-            Bounds::new(
-                point(px(x), px(target_y)),
-                size(px(width), px(COLLAPSED_HEIGHT)),
-            ),
+        let target_bounds = Bounds::new(
+            point(px(x), px(target_y)),
+            size(px(width), px(COLLAPSED_HEIGHT)),
         );
+        self.animate_window_to(window, bounds, target_bounds, COLLAPSED_HEIGHT, cx);
         cx.notify();
     }
 
@@ -662,9 +864,10 @@ impl DockView {
         };
         let width = 220.0_f32;
         let screen_position = window.bounds().origin + position;
-        let area = window
-            .display(cx)
-            .or_else(|| cx.primary_display())
+        let display = window.display(cx).or_else(|| cx.primary_display());
+        let display_id = display.as_ref().map(|display| display.id());
+        let area = display
+            .as_ref()
             .map(|display| display.visible_bounds())
             .unwrap_or_else(|| {
                 Bounds::new(Point::default(), size(px(1280.), px(720.)))
@@ -685,6 +888,10 @@ impl DockView {
                 point(px(x), px(y)),
                 size(px(width), px(height)),
             ))),
+            // Without this GPUI validates the bounds against the primary monitor and,
+            // when the dock is on another display, falls back to a huge default window
+            // on the first monitor instead of placing the menu next to the dock.
+            display_id,
             titlebar: None,
             focus: true,
             show: true,
@@ -828,6 +1035,7 @@ impl DockView {
                     .cursor_pointer()
                     .text_size(font::PILL_SIZE)
                     .font_weight(font::PILL_WEIGHT)
+                    .font_family(font::PILL_FAMILY)
                     .text_color(color::TEXT_PRIMARY)
                     .hover(|style| {
                         style
@@ -1014,6 +1222,7 @@ impl DockView {
         div()
             .id("header")
             .h(px(COLLAPSED_HEIGHT))
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1155,6 +1364,7 @@ impl DockView {
 
         div()
             .h(px(FOOTER_HEIGHT))
+            .flex_shrink_0()
             .flex()
             .justify_between()
             .items_center()
@@ -1403,9 +1613,14 @@ impl Render for DockView {
             )
             ;
 
-        if self.expanded {
+        if self.shows_content() {
             let tiles = self.render_tiles(cx);
             let upward = self.expanded_upward;
+            if upward {
+                // Pin the stack to the bottom edge so the header stays anchored while the
+                // window is still shorter than header + footer during an upward animation.
+                root = root.justify_end();
+            }
             let mut scroll = div()
                 .id("tiles-scroll")
                 .flex_1()

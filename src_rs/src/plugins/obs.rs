@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context};
+use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent};
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::config::Config;
 use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status};
-use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
 
@@ -27,44 +27,69 @@ struct ObsState {
 #[derive(Copy, Clone)]
 enum ObsCommand {
     Poll,
+    Connect,
     ToggleRecord,
     TogglePause,
     ToggleStream,
 }
 
+#[derive(Clone)]
+struct ObsSettings {
+    url: String,
+    host: String,
+    port: u16,
+    password: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObsField {
+    Url,
+    Key,
+}
+
 pub struct ObsPlugin {
+    config: Rc<std::cell::RefCell<Config>>,
     state: Arc<Mutex<ObsState>>,
     notice: Arc<Mutex<Option<(String, Instant)>>>,
+    settings: Arc<Mutex<ObsSettings>>,
+    /// Password discovered from OBS's local config when our saved key was stale.
+    auto_key: Arc<Mutex<Option<String>>>,
     tx: UnboundedSender<ObsCommand>,
+    url_input: widgets::TextInput,
+    key_input: widgets::TextInput,
+    active_field: ObsField,
 }
 
 impl ObsPlugin {
-    pub fn new(config: Rc<std::cell::RefCell<Config>>, runtime: &tokio::runtime::Handle) -> Self {
-        let (host, port, password) = {
+    pub fn new(
+        config: Rc<std::cell::RefCell<Config>>,
+        runtime: &tokio::runtime::Handle,
+        url_focus: FocusHandle,
+        key_focus: FocusHandle,
+    ) -> Self {
+        let settings = {
             let config = config.borrow();
-            (
-                config
-                    .get_scoped("obs", "host")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("127.0.0.1")
-                    .to_string(),
-                config
-                    .get_scoped("obs", "port")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(4455) as u16,
-                config
-                    .get_scoped("obs", "password")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            )
+            ObsSettings::from_config(&config)
         };
+        let url_input = widgets::TextInput::new(
+            url_focus,
+            "ws://127.0.0.1:4455",
+            widgets::InputMode::Text,
+        )
+        .with_text(settings.url.clone());
+        let key_input =
+            widgets::TextInput::new(key_focus, "WebSocket key", widgets::InputMode::Text)
+                .with_text(settings.password.clone());
+        let settings = Arc::new(Mutex::new(settings));
         let state = Arc::new(Mutex::new(ObsState::default()));
         let notice = Arc::new(Mutex::new(None));
+        let auto_key = Arc::new(Mutex::new(None));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ObsCommand>();
 
         let worker_state = Arc::clone(&state);
         let worker_notice = Arc::clone(&notice);
+        let worker_settings = Arc::clone(&settings);
+        let worker_auto_key = Arc::clone(&auto_key);
         runtime.spawn(async move {
             let mut client: Option<obws::Client> = None;
             let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -73,16 +98,21 @@ impl ObsPlugin {
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        refresh(&mut client, &host, port, &password, &worker_state).await;
+                        refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
                     }
                     command = rx.recv() => {
                         let Some(command) = command else { break; };
+                        if matches!(command, ObsCommand::Connect) {
+                            client = None;
+                            refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                            continue;
+                        }
                         if matches!(command, ObsCommand::Poll) {
-                            refresh(&mut client, &host, port, &password, &worker_state).await;
+                            refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
                             continue;
                         }
                         if client.is_none() {
-                            match connect(&host, port, &password).await {
+                            match connect_settings(&worker_settings, &worker_auto_key).await {
                                 Ok(c) => client = Some(c),
                                 Err(error) => {
                                     set_notice(&worker_notice, format!("OBS is not running ({error})"));
@@ -96,7 +126,7 @@ impl ObsPlugin {
                             ObsCommand::ToggleRecord => ("Record", toggle_record(c).await),
                             ObsCommand::TogglePause => ("Record pause", toggle_pause(c).await),
                             ObsCommand::ToggleStream => ("Stream", toggle_stream(c).await),
-                            ObsCommand::Poll => unreachable!(),
+                            ObsCommand::Poll | ObsCommand::Connect => unreachable!(),
                         };
                         match result {
                             Ok(()) => set_notice(&worker_notice, format!("{label} command sent")),
@@ -105,7 +135,7 @@ impl ObsPlugin {
                                 set_notice(&worker_notice, format!("{label} failed: {error}"));
                             }
                         }
-                        refresh(&mut client, &host, port, &password, &worker_state).await;
+                        refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
                     }
                 }
             }
@@ -113,7 +143,17 @@ impl ObsPlugin {
 
         // Kick an immediate poll.
         let _ = tx.send(ObsCommand::Poll);
-        Self { state, notice, tx }
+        Self {
+            config,
+            state,
+            notice,
+            settings,
+            auto_key,
+            tx,
+            url_input,
+            key_input,
+            active_field: ObsField::Url,
+        }
     }
 
     fn notice_text(&self) -> Option<String> {
@@ -124,6 +164,48 @@ impl ObsPlugin {
         } else {
             Some(text.clone())
         }
+    }
+
+    /// Apply the current field values. With `connect_now` the worker drops its
+    /// current client and reconnects immediately; otherwise the next retry tick
+    /// picks the new settings up.
+    fn apply_drafts(&mut self, connect_now: bool) {
+        let url = self.url_input.text().trim().to_string();
+        let key = self.key_input.text().to_string();
+        let (host, port) = match ObsSettings::parse_url(&url) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                if connect_now {
+                    set_notice(&self.notice, format!("OBS settings: {error}"));
+                }
+                return;
+            }
+        };
+        {
+            let Ok(mut settings) = self.settings.lock() else {
+                return;
+            };
+            settings.url = url.clone();
+            settings.host = host.clone();
+            settings.port = port;
+            settings.password = key.clone();
+        }
+        {
+            let mut config = self.config.borrow_mut();
+            config.set_scoped("obs", "url", Value::String(url));
+            config.set_scoped("obs", "host", Value::String(host));
+            config.set_scoped("obs", "port", Value::from(port));
+            config.set_scoped("obs", "password", Value::String(key));
+            let _ = config.save();
+        }
+        if connect_now {
+            let _ = self.tx.send(ObsCommand::Connect);
+            set_notice(&self.notice, "Connecting...".into());
+        }
+    }
+
+    fn apply_and_connect(&mut self) {
+        self.apply_drafts(true);
     }
 }
 
@@ -178,17 +260,20 @@ impl Plugin for ObsPlugin {
     fn tile_subtitle(&self) -> String {
         let state = self.state.lock().map(|s| s.clone()).unwrap_or_default();
         let mut subtitle = if !state.connected {
-            let error = state.error.to_lowercase();
+            let error = state.error.trim();
+            let lower = error.to_lowercase();
             if error.is_empty()
-                || error.contains("1225")
-                || error.contains("refused")
-                || error.contains("connect")
+                || lower.contains("1225")
+                || lower.contains("refused")
+                || lower.contains("tcp connect")
             {
                 "OBS not running · WebSocket :4455".to_string()
-            } else if error.contains("auth") || error.contains("password") {
-                "Authentication failed · edit config.json".to_string()
+            } else if lower.contains("authentication") || lower.contains("password") {
+                "Authentication failed · check WebSocket key".to_string()
+            } else if lower.contains("version") {
+                format!("OBS version unsupported · {error}")
             } else {
-                "Connection failed · Check OBS WebSocket".to_string()
+                format!("Connection failed · {error}")
             }
         } else {
             let mut bits = Vec::new();
@@ -237,6 +322,15 @@ impl Plugin for ObsPlugin {
 
     fn perform(&mut self, action: &str, _cx: &mut Context<DockView>) {
         match action {
+            "edit_url" => {
+                self.active_field = ObsField::Url;
+            }
+            "edit_key" => {
+                self.active_field = ObsField::Key;
+            }
+            "connect" => {
+                self.apply_and_connect();
+            }
             "toggle_record" => {
                 let _ = self.tx.send(ObsCommand::ToggleRecord);
             }
@@ -260,6 +354,53 @@ impl Plugin for ObsPlugin {
         }
     }
 
+    fn input_focus(&self) -> Option<FocusHandle> {
+        Some(match self.active_field {
+            ObsField::Url => self.url_input.focus_handle(),
+            ObsField::Key => self.key_input.focus_handle(),
+        })
+    }
+
+    fn text_input(&mut self, event: &KeyDownEvent, cx: &mut Context<DockView>) {
+        let outcome = match self.active_field {
+            ObsField::Url => self.url_input.handle_key(event, cx),
+            ObsField::Key => self.key_input.handle_key(event, cx),
+        };
+        if outcome.submitted {
+            self.apply_and_connect();
+        } else if outcome.changed {
+            // Apply live so a typed/pasted key or URL is used on the next retry
+            // even if the user never presses Enter or clicks Connect.
+            self.apply_drafts(false);
+        } else if outcome.cancelled {
+            let snapshot = self
+                .settings
+                .lock()
+                .ok()
+                .map(|settings| (settings.url.clone(), settings.password.clone()));
+            if let Some((url, key)) = snapshot {
+                self.url_input.set_text(url);
+                self.key_input.set_text(key);
+            }
+        }
+    }
+
+    fn tick(&mut self, _cx: &mut Context<DockView>) {
+        let resolved = self
+            .auto_key
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(password) = resolved {
+            if self.key_input.text() != password {
+                self.key_input.set_text(password.clone());
+                self.config
+                    .borrow_mut()
+                    .set_scoped("obs", "password", Value::String(password));
+            }
+        }
+    }
+
     fn menu(&self) -> Vec<MenuEntry> {
         let connected = self.state.lock().map(|s| s.connected).unwrap_or(false);
         let mut items = Vec::new();
@@ -279,36 +420,62 @@ impl Plugin for ObsPlugin {
         } else {
             "Start Stream"
         };
+        let url_field = widgets::text_field(cx, "obs", "edit_url", "obs-url", &self.url_input)
+            .flex_1()
+            .min_w(gpui::px(0.));
+        let key_field = widgets::text_field(cx, "obs", "edit_key", "obs-key", &self.key_input)
+            .w(gpui::px(130.));
         gpui::div()
             .flex()
-            .gap(gpui::px(6.))
+            .flex_col()
+            .gap(gpui::px(4.))
             .pt(gpui::px(2.))
-            .child(widgets::text_button(
-                cx,
-                "obs",
-                "toggle_record",
-                record_label,
-                true,
-            ))
-            .child(widgets::text_button(
-                cx,
-                "obs",
-                "toggle_pause",
-                pause_label,
-                state.connected && state.recording,
-            ))
-            .child(widgets::text_button(
-                cx,
-                "obs",
-                "toggle_stream",
-                stream_label,
-                true,
-            ))
+            .child(
+                gpui::div()
+                    .flex()
+                    .gap(gpui::px(6.))
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "toggle_record",
+                        record_label,
+                        true,
+                    ))
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "toggle_pause",
+                        pause_label,
+                        state.connected && state.recording,
+                    ))
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "toggle_stream",
+                        stream_label,
+                        true,
+                    )),
+            )
+            .child(
+                gpui::div()
+                    .flex()
+                    .items_center()
+                    .gap(gpui::px(4.))
+                    .child(url_field)
+                    .child(key_field)
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "connect",
+                        "Connect",
+                        true,
+                    )),
+            )
             .into_any_element()
     }
 
     fn detail_height(&self) -> f32 {
-        34.0
+        66.0
     }
 }
 
@@ -337,35 +504,192 @@ fn publish(
     }
 }
 
-async fn connect(host: &str, port: u16, password: &str) -> Result<obws::Client, String> {
-    let config = obws::client::ConnectConfig {
-        host,
-        port,
-        password: if password.is_empty() {
-            None
+impl ObsSettings {
+    fn from_config(config: &Config) -> Self {
+        let url = Self::stored_url(config);
+        let password = config
+            .get_scoped("obs", "password")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let (host, port) = Self::parse_url(&url).unwrap_or_else(|_| ("127.0.0.1".into(), 4455));
+        Self {
+            url,
+            host,
+            port,
+            password,
+        }
+    }
+
+    fn stored_url(config: &Config) -> String {
+        if let Some(url) = config
+            .get_scoped("obs", "url")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            return url.to_string();
+        }
+        let host = config
+            .get_scoped("obs", "host")
+            .and_then(|v| v.as_str())
+            .unwrap_or("127.0.0.1");
+        let port = config
+            .get_scoped("obs", "port")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(4455) as u16;
+        if host.contains("://") {
+            host.to_string()
         } else {
-            Some(password)
-        },
-        event_subscriptions: Some(obws::requests::EventSubscription::NONE),
-        broadcast_capacity: None,
-        connect_timeout: Duration::from_secs(3),
-    };
-    obws::Client::connect_with_config(config)
-        .await
-        .map_err(|e| e.to_string())
+            format!("ws://{host}:{port}")
+        }
+    }
+
+    fn parse_url(input: &str) -> Result<(String, u16), String> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err("WebSocket URL is empty".into());
+        }
+        let rest = if let Some(rest) = trimmed.strip_prefix("ws://") {
+            rest
+        } else if trimmed.starts_with("wss://") {
+            return Err("wss:// is not supported; use ws://".into());
+        } else if trimmed.contains("://") {
+            return Err("use a ws:// URL such as ws://127.0.0.1:4455".into());
+        } else {
+            trimmed
+        };
+        let authority = rest.split('/').next().unwrap_or("").trim();
+        if authority.is_empty() {
+            return Err("missing host".into());
+        }
+        let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+            let Some(end) = stripped.find(']') else {
+                return Err("invalid IPv6 host".into());
+            };
+            let host = &stripped[..end];
+            let after = &stripped[end + 1..];
+            let port = if let Some(port) = after.strip_prefix(':') {
+                port.parse::<u16>().map_err(|_| "invalid port".to_string())?
+            } else {
+                4455
+            };
+            (host, port)
+        } else if let Some((host, port)) = authority.rsplit_once(':') {
+            let port = port.parse::<u16>().map_err(|_| "invalid port".to_string())?;
+            (host, port)
+        } else {
+            (authority, 4455)
+        };
+        if host.is_empty() {
+            return Err("missing host".into());
+        }
+        Ok((host.to_string(), port))
+    }
+
+    async fn connect(&self) -> Result<obws::Client, String> {
+        let config = obws::client::ConnectConfig {
+            host: self.host.as_str(),
+            port: self.port,
+            password: if self.password.is_empty() {
+                None
+            } else {
+                Some(self.password.as_str())
+            },
+            event_subscriptions: Some(obws::requests::EventSubscription::NONE),
+            broadcast_capacity: None,
+            connect_timeout: Duration::from_secs(3),
+        };
+        obws::Client::connect_with_config(config).await.map_err(|error| {
+            let mut text = error.to_string();
+            let mut source = std::error::Error::source(&error);
+            while let Some(cause) = source {
+                text.push_str(": ");
+                text.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            text
+        })
+    }
+}
+
+fn is_local_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "[::1]"
+}
+
+/// Read the WebSocket password OBS itself has saved on this machine.
+fn local_obs_password() -> Option<String> {
+    let appdata = std::env::var_os("APPDATA")?;
+    let path = PathBuf::from(appdata)
+        .join("obs-studio")
+        .join("plugin_config")
+        .join("obs-websocket")
+        .join("config.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if !value.get("server_enabled").and_then(Value::as_bool).unwrap_or(true) {
+        return None;
+    }
+    let password = value.get("server_password")?.as_str()?.to_string();
+    if password.is_empty() {
+        None
+    } else {
+        Some(password)
+    }
+}
+
+async fn connect_settings(
+    settings: &Arc<Mutex<ObsSettings>>,
+    auto_key: &Arc<Mutex<Option<String>>>,
+) -> Result<obws::Client, String> {
+    let snapshot = settings
+        .lock()
+        .map_err(|_| "OBS settings unavailable".to_string())?
+        .clone();
+    match snapshot.connect().await {
+        Ok(client) => Ok(client),
+        Err(error) => {
+            if !is_local_host(&snapshot.host) {
+                return Err(error);
+            }
+            let Some(password) = local_obs_password() else {
+                return Err(error);
+            };
+            if password == snapshot.password {
+                return Err(error);
+            }
+            let mut retry = snapshot;
+            retry.password = password.clone();
+            match retry.connect().await {
+                Ok(client) => {
+                    if let Ok(mut current) = settings.lock() {
+                        *current = retry;
+                    }
+                    if let Ok(mut slot) = auto_key.lock() {
+                        *slot = Some(password);
+                    }
+                    Ok(client)
+                }
+                Err(_) => Err(error),
+            }
+        }
+    }
 }
 
 async fn refresh(
     client: &mut Option<obws::Client>,
-    host: &str,
-    port: u16,
-    password: &str,
+    settings: &Arc<Mutex<ObsSettings>>,
+    auto_key: &Arc<Mutex<Option<String>>>,
     state: &Arc<Mutex<ObsState>>,
 ) {
     if client.is_none() {
-        match connect(host, port, password).await {
+        match connect_settings(settings, auto_key).await {
             Ok(c) => *client = Some(c),
             Err(error) => {
+                tracing::warn!(%error, "OBS WebSocket connect failed");
                 publish(state, false, false, false, false, "", &error);
                 return;
             }
@@ -397,6 +721,7 @@ async fn refresh(
                 .map(|e| e.to_string())
                 .unwrap_or_default();
             *client = None;
+            tracing::warn!(%error, "OBS WebSocket request failed");
             publish(state, false, false, false, false, "", &error);
         }
     }
