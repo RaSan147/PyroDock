@@ -25,8 +25,8 @@ a virtual environment, install dependencies, and launch the app:
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python main.py
+python -m pip install -r src_py/requirements.txt
+python src_py/main.py
 ```
 
 To register the Python app to start at sign-in, run
@@ -44,6 +44,15 @@ cargo run --release
 
 To register the Rust app to start at sign-in, build it first and run
 `.\setup_startup_rs.ps1` from the repository root.
+
+The Windows Rust executable embeds the app icon from
+[`Assets/PyroDockLogo.png`](Assets/PyroDockLogo.png). Its checked-in `.ico`
+counterpart is used by the build, so CI does not need ImageMagick. To regenerate
+the `.ico` after changing the PNG, run this from the repository root:
+
+```powershell
+magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Assets\PyroDockLogo.ico
+```
 
 ## Configuration
 
@@ -66,7 +75,7 @@ folder and store its config under the current user's roaming app-data folder.
 Run the Python unit tests from the repository root:
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m unittest discover -s src_py/tests -t src_py -v
 ```
 
 Run the Rust tests from `src_rs`:
@@ -76,8 +85,8 @@ cargo test --locked
 ```
 
 GitHub Actions runs these test suites on pushes and pull requests. The Rust
-workflow also builds a release executable and uploads it as a workflow
-artifact.
+workflow also builds a release executable with its embedded icon and uploads
+it as a workflow artifact.
 
 ## License
 

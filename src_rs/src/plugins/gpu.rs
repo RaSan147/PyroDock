@@ -461,7 +461,7 @@ impl Plugin for GpuPlugin {
         vec![ActionSpec::enabled(
             "cycle",
             "chevron-right",
-            "Next GPU / display mode",
+            "Next GPU",
         )]
     }
 

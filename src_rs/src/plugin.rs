@@ -8,7 +8,6 @@ pub enum Status {
     Success,
     Warning,
     Danger,
-    Accent,
 }
 
 impl Status {
@@ -18,17 +17,6 @@ impl Status {
             Status::Success => color::SUCCESS,
             Status::Warning => color::WARNING,
             Status::Danger => color::DANGER,
-            Status::Accent => color::ACCENT,
-        }
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Status::Muted => "muted",
-            Status::Success => "success",
-            Status::Warning => "warning",
-            Status::Danger => "danger",
-            Status::Accent => "accent",
         }
     }
 }

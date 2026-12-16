@@ -19,9 +19,9 @@ if ($Remove) {
     exit 0
 }
 
-$mainScript = Join-Path $PSScriptRoot "main.py"
+$mainScript = Join-Path $PSScriptRoot "src_py\main.py"
 if (-not (Test-Path -LiteralPath $mainScript)) {
-    throw "Could not find main.py beside this script: $mainScript"
+    throw "Could not find the Python entry point: $mainScript"
 }
 
 $appData = $env:APPDATA
@@ -53,7 +53,7 @@ $pythonw = $pythonwCandidates |
     Where-Object { Test-Path -LiteralPath $_ } |
     Select-Object -First 1
 if (-not $pythonw) {
-    throw "Could not find pythonw.exe. Install Python or create a .venv beside main.py, then run this script again."
+    throw "Could not find pythonw.exe. Install Python or create a .venv in the repository root, then run this script again."
 }
 
 $shell = New-Object -ComObject WScript.Shell

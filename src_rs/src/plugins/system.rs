@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context};
 use sysinfo::{Networks, System};
 
-use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status, format_rate, rjust_figure};
+use crate::plugin::{Header, Plugin, Status, format_rate, rjust_figure};
 use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
@@ -30,7 +30,6 @@ struct SystemState {
 
 pub struct SystemPlugin {
     state: Arc<std::sync::Mutex<SystemState>>,
-    trigger: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     join: Option<thread::JoinHandle<()>>,
 }
@@ -41,11 +40,9 @@ impl SystemPlugin {
             snapshot: None,
             history: VecDeque::with_capacity(widgets::HISTORY_LEN),
         }));
-        let trigger = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
 
         let thread_state = Arc::clone(&state);
-        let thread_trigger = Arc::clone(&trigger);
         let thread_stop = Arc::clone(&stop);
 
         let join = thread::Builder::new()
@@ -78,24 +75,10 @@ impl SystemPlugin {
                     .sum();
                 let mut smooth_down = 0.0_f64;
                 let mut smooth_up = 0.0_f64;
-                // Let the CPU counters settle so the first reading is meaningful.
-                thread::sleep(Duration::from_millis(600));
+                // CPU usage is a delta between two refreshes; this is the shortest valid gap.
+                thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
 
-                loop {
-                    // Sleep in small slices so refresh requests feel immediate.
-                    let mut waited = 0u64;
-                    let interval = widgets::SAMPLE_INTERVAL.as_millis() as u64;
-                    while waited < interval && !thread_stop.load(Ordering::Relaxed) {
-                        if thread_trigger.swap(false, Ordering::Relaxed) {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(100));
-                        waited += 100;
-                    }
-                    if thread_stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-
+                while !thread_stop.load(Ordering::Relaxed) {
                     system.refresh_cpu_usage();
                     system.refresh_memory();
                     networks.refresh(true);
@@ -147,13 +130,20 @@ impl SystemPlugin {
                             state.history.pop_front();
                         }
                     }
+
+                    // Sleep in small slices so shutdown is not delayed by a full interval.
+                    let mut waited = 0u64;
+                    let interval = widgets::SAMPLE_INTERVAL.as_millis() as u64;
+                    while waited < interval && !thread_stop.load(Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(100));
+                        waited += 100;
+                    }
                 }
             })
             .ok();
 
         Self {
             state,
-            trigger,
             stop,
             join,
         }
@@ -237,20 +227,6 @@ impl Plugin for SystemPlugin {
 
     fn tile_status(&self) -> Status {
         self.header().status.unwrap_or(Status::Muted)
-    }
-
-    fn actions(&self) -> Vec<ActionSpec> {
-        vec![ActionSpec::enabled("refresh", "refresh", "Refresh now")]
-    }
-
-    fn perform(&mut self, action: &str, _cx: &mut Context<DockView>) {
-        if action == "refresh" {
-            self.trigger.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn menu(&self) -> Vec<MenuEntry> {
-        vec![MenuEntry::new("Refresh now", "refresh")]
     }
 
     fn render_detail(&self, _cx: &mut Context<DockView>) -> AnyElement {

@@ -596,14 +596,34 @@ pub fn tile_card() -> Div {
         .border_color(color::TILE_BORDER)
 }
 
+struct TextTooltip(SharedString);
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(radius::MENUITEM)
+            .bg(color::MENU_BG)
+            .border_1()
+            .border_color(color::MENU_BORDER)
+            .font_family(font::FAMILY)
+            .text_size(font::MENU_SIZE)
+            .text_color(color::TEXT_PRIMARY)
+            .child(self.0.clone())
+    }
+}
+
 pub fn action_button(
     cx: &mut Context<DockView>,
     plugin_id: &'static str,
     action: &'static str,
     icon: &'static str,
+    tooltip: impl Into<SharedString>,
     enabled: bool,
 ) -> AnyElement {
     let element_id = SharedString::from(format!("action-{plugin_id}-{action}"));
+    let tooltip = tooltip.into();
     let mut button = div()
         .id(element_id)
         .size(px(24.))
@@ -635,6 +655,11 @@ pub fn action_button(
             }));
     } else {
         button = button.opacity(0.45);
+    }
+    if !tooltip.is_empty() {
+        button = button.tooltip(move |_window, cx| {
+            cx.new(|_| TextTooltip(tooltip.clone())).into()
+        });
     }
     button.into_any_element()
 }
@@ -694,7 +719,7 @@ fn navigation_button(
 ) -> AnyElement {
     match icon {
         NavigationIcon::Text(glyph) => text_button(cx, plugin_id, action, glyph, true),
-        NavigationIcon::Svg(icon) => action_button(cx, plugin_id, action, icon, true),
+        NavigationIcon::Svg(icon) => action_button(cx, plugin_id, action, icon, "", true),
     }
 }
 

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// JSON-backed config with dotted-key access and manual save.
 pub struct Config {
@@ -30,10 +30,6 @@ impl Config {
         PathBuf::from("config.rs.json")
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn get_path(&self, keys: &[&str]) -> Option<&Value> {
         let (first, rest) = keys.split_first()?;
         let mut node = self.data.get(*first)?;
@@ -49,14 +45,6 @@ impl Config {
 
     pub fn get_bool(&self, keys: &[&str]) -> Option<bool> {
         self.get(keys)?.as_bool()
-    }
-
-    pub fn get_str(&self, keys: &[&str]) -> Option<String> {
-        self.get(keys)?.as_str().map(str::to_owned)
-    }
-
-    pub fn get_i64(&self, keys: &[&str]) -> Option<i64> {
-        self.get(keys)?.as_i64()
     }
 
     pub fn set(&mut self, keys: &[&str], value: Value) {

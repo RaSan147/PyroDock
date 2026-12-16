@@ -372,6 +372,39 @@ mod platform {
             let ex_style = (ex_style | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) & !WS_EX_APPWINDOW.0;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
         }
+        set_window_icons(hwnd);
+    }
+
+    /// GPUI only registers the class's large icon; set both explicitly so the
+    /// small (title/Alt+Tab/taskbar) icon is the embedded exe icon at its native size.
+    fn set_window_icons(hwnd: HWND) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW,
+            SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+        };
+        unsafe {
+            let Ok(module) = GetModuleHandleW(None) else { return };
+            for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+                let px = GetSystemMetrics(metric);
+                if let Ok(icon) = LoadImageW(
+                    Some(module.into()),
+                    windows::core::PCWSTR(1 as _),
+                    IMAGE_ICON,
+                    px,
+                    px,
+                    LR_SHARED,
+                ) {
+                    SendMessageW(
+                        hwnd,
+                        WM_SETICON,
+                        Some(WPARAM(kind as usize)),
+                        Some(LPARAM(icon.0 as isize)),
+                    );
+                }
+            }
+        }
     }
 
     /// Clear any compositor accent/backdrop again (GPUI can re-apply it when the

@@ -24,10 +24,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r src_py/requirements.txt
 
       - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+        run: python -m unittest discover -s src_py/tests -t src_py -v
 
   rust-tests-and-build:
     name: Rust tests and release build
@@ -44,7 +44,7 @@ jobs:
       - name: Run tests
         run: cargo test --locked --manifest-path src_rs/Cargo.toml
 
-      - name: Build release executable
+      - name: Build release executable with app icon
         run: cargo build --release --locked --manifest-path src_rs/Cargo.toml
 
       - name: Upload release executable

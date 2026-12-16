@@ -18,6 +18,14 @@ toolchain (see `rust-toolchain.toml`). By default, Rust reads and saves
 argument to use another file. The Windows startup script passes a config path
 under `%APPDATA%\PyroDock`.
 
+Windows release builds embed the icon in `../Assets/PyroDockLogo.ico`. The ICO
+is checked in alongside its PNG source, so building does not require
+ImageMagick. Regenerate it from the repository root when updating the logo:
+
+```powershell
+magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Assets\PyroDockLogo.ico
+```
+
 ## What is implemented
 
 - Borderless, always-on-top popup dock window with an opaque rounded dark root

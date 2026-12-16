@@ -36,6 +36,7 @@ $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $exe
 $shortcut.Arguments = "`"$configPath`""
 $shortcut.WorkingDirectory = $workdir
+$shortcut.IconLocation = "$exe,0"
 $shortcut.Description = "Launch PyroDock at Windows sign-in"
 $shortcut.Save()
 

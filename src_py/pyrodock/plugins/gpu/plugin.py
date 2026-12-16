@@ -77,7 +77,7 @@ class GpuPlugin(Plugin):
     def create_tile(self) -> Tile:
         tile = Tile(self.icon)
         tile.title("GPU").subtitle("Loading...")
-        tile.action("chevron-right", "Next GPU / display mode", self._cycle_mode)
+        tile.action("chevron-right", "Next GPU", self._cycle_mode)
         self._chart = HistoryChart(
             [
                 ("GPU", Colors.ACCENT),

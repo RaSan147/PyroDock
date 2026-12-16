@@ -89,7 +89,6 @@ pub struct DockView {
     expanded_upward: bool,
     expanded_height: f32,
     expanded_height_manual: bool,
-    pending_height: Option<f32>,
     /// Height of the visible content layer inside the fixed window envelope.
     visual_height: f32,
     reveal: Option<Reveal>,
@@ -102,8 +101,6 @@ pub struct DockView {
     pending_initial_expand: bool,
     /// Set while the expand/collapse geometry animation is running.
     animating: bool,
-    /// Incremented whenever a new animation starts so stale animation tasks stop.
-    animation_generation: u64,
     /// Scale factor last seen for this window, used to detect monitor DPI changes.
     last_scale_factor: f32,
     /// Logical width the dock should keep when it is moved between monitors.
@@ -356,7 +353,6 @@ impl DockView {
             expanded_upward: initial_upward,
             expanded_height,
             expanded_height_manual,
-            pending_height: None,
             visual_height: COLLAPSED_HEIGHT,
             reveal: None,
             settle_pending: false,
@@ -367,7 +363,6 @@ impl DockView {
             subscriptions: Vec::new(),
             pending_initial_expand: false,
             animating: false,
-            animation_generation: 0,
             last_scale_factor: 1.0,
             logical_width: DEFAULT_WIDTH,
             logical_height: f32::from(initial_bounds.size.height),
@@ -445,6 +440,14 @@ impl DockView {
     ) {
         if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
             plugin.perform(action, cx);
+        }
+        self.save_config();
+        cx.notify();
+    }
+
+    fn plugin_primary(&mut self, plugin_id: &'static str, cx: &mut Context<Self>) {
+        if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
+            plugin.primary(cx);
         }
         self.save_config();
         cx.notify();
@@ -1287,9 +1290,13 @@ impl DockView {
             let detail_height = plugin.detail_height();
             let detail = plugin.render_detail(cx);
             let mut row = div()
+                .id(SharedString::from(format!("tile-row-{id}")))
                 .flex()
                 .items_center()
                 .gap(px(8.))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.plugin_primary(id, cx);
+                }))
                 .child(icon_box(plugin.icon(), status.color()))
                 .child(
                     div()
@@ -1317,6 +1324,7 @@ impl DockView {
                     id,
                     action.id,
                     action.icon,
+                    action.tooltip,
                     action.enabled,
                 ));
             }
