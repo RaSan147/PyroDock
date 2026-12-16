@@ -109,25 +109,51 @@ impl ObsPlugin {
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                        refresh(
+                            &mut client,
+                            &worker_settings,
+                            &worker_auto_key,
+                            &worker_state,
+                            &worker_notice,
+                        )
+                        .await;
                     }
                     command = rx.recv() => {
                         let Some(command) = command else { break; };
                         if matches!(command, ObsCommand::Connect) {
                             client = None;
-                            refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                            refresh(
+                                &mut client,
+                                &worker_settings,
+                                &worker_auto_key,
+                                &worker_state,
+                                &worker_notice,
+                            )
+                            .await;
                             continue;
                         }
                         if matches!(command, ObsCommand::Poll) {
-                            refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                            refresh(
+                                &mut client,
+                                &worker_settings,
+                                &worker_auto_key,
+                                &worker_state,
+                                &worker_notice,
+                            )
+                            .await;
                             continue;
                         }
                         if client.is_none() {
                             match connect_settings(&worker_settings, &worker_auto_key).await {
                                 Ok(c) => client = Some(c),
                                 Err(error) => {
-                                    set_notice(&worker_notice, format!("OBS is not running ({error})"));
-                                    publish(&worker_state, false, false, false, false, "", &error);
+                                    if is_connection_refused(&error) {
+                                        clear_notice(&worker_notice);
+                                        publish(&worker_state, false, false, false, false, "", "");
+                                    } else {
+                                        set_notice(&worker_notice, format!("OBS connection failed: {error}"));
+                                        publish(&worker_state, false, false, false, false, "", &error);
+                                    }
                                     continue;
                                 }
                             }
@@ -151,7 +177,14 @@ impl ObsPlugin {
                                         set_notice(&worker_notice, format!("Audio toggle failed: {error}"));
                                     }
                                 }
-                                refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                                refresh(
+                                    &mut client,
+                                    &worker_settings,
+                                    &worker_auto_key,
+                                    &worker_state,
+                                    &worker_notice,
+                                )
+                                .await;
                                 continue;
                             }
                             _ => {}
@@ -170,10 +203,21 @@ impl ObsPlugin {
                             Ok(()) => set_notice(&worker_notice, format!("{label} command sent")),
                             Err(error) => {
                                 client = None;
-                                set_notice(&worker_notice, format!("{label} failed: {error}"));
+                                if is_connection_refused(&error) {
+                                    clear_notice(&worker_notice);
+                                } else {
+                                    set_notice(&worker_notice, format!("{label} failed: {error}"));
+                                }
                             }
                         }
-                        refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                        refresh(
+                            &mut client,
+                            &worker_settings,
+                            &worker_auto_key,
+                            &worker_state,
+                            &worker_notice,
+                        )
+                        .await;
                     }
                 }
             }
@@ -490,7 +534,7 @@ impl Plugin for ObsPlugin {
                         "obs",
                         "toggle_record",
                         record_label,
-                        true,
+                        state.connected,
                     ))
                     .child(widgets::text_button(
                         cx,
@@ -504,7 +548,7 @@ impl Plugin for ObsPlugin {
                         "obs",
                         "toggle_stream",
                         stream_label,
-                        true,
+                        state.connected,
                     )),
             )
             .child(
@@ -529,7 +573,7 @@ impl Plugin for ObsPlugin {
                         cx,
                         "obs",
                         "open_folder",
-                        "Folder",
+                        "Save Folder",
                         state.connected,
                     )),
             )
@@ -560,6 +604,19 @@ fn set_notice(notice: &Arc<Mutex<Option<(String, Instant)>>>, text: String) {
     if let Ok(mut notice) = notice.lock() {
         *notice = Some((text, Instant::now()));
     }
+}
+
+fn clear_notice(notice: &Arc<Mutex<Option<(String, Instant)>>>) {
+    if let Ok(mut notice) = notice.lock() {
+        *notice = None;
+    }
+}
+
+fn is_connection_refused(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("connection refused")
+        || error.contains("actively refused")
+        || error.contains("os error 10061")
 }
 
 fn publish(
@@ -765,13 +822,24 @@ async fn refresh(
     settings: &Arc<Mutex<ObsSettings>>,
     auto_key: &Arc<Mutex<Option<String>>>,
     state: &Arc<Mutex<ObsState>>,
+    notice: &Arc<Mutex<Option<(String, Instant)>>>,
 ) {
     if client.is_none() {
         match connect_settings(settings, auto_key).await {
             Ok(c) => *client = Some(c),
             Err(error) => {
-                tracing::warn!(%error, "OBS WebSocket connect failed");
-                publish(state, false, false, false, false, "", &error);
+                let connection_refused = is_connection_refused(&error);
+                if connection_refused {
+                    clear_notice(notice);
+                } else {
+                    tracing::warn!(%error, "OBS WebSocket connect failed");
+                }
+                let error = if connection_refused {
+                    ""
+                } else {
+                    &error
+                };
+                publish(state, false, false, false, false, "", error);
                 return;
             }
         }
@@ -803,8 +871,18 @@ async fn refresh(
                 .map(|e| e.to_string())
                 .unwrap_or_default();
             *client = None;
-            tracing::warn!(%error, "OBS WebSocket request failed");
-            publish(state, false, false, false, false, "", &error);
+            let connection_refused = is_connection_refused(&error);
+            if connection_refused {
+                clear_notice(notice);
+            } else {
+                tracing::warn!(%error, "OBS WebSocket request failed");
+            }
+            let error = if connection_refused {
+                ""
+            } else {
+                &error
+            };
+            publish(state, false, false, false, false, "", error);
         }
     }
 }
@@ -976,4 +1054,19 @@ fn launch_obs() -> (bool, String) {
         }
     }
     (false, "obs64.exe not found".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_connection_refused;
+
+    #[test]
+    fn recognizes_expected_connection_refusals() {
+        assert!(is_connection_refused(
+            "failed to connect: actively refused it (os error 10061)"
+        ));
+        assert!(is_connection_refused("Connection refused"));
+        assert!(!is_connection_refused("authentication failed"));
+        assert!(!is_connection_refused("unsupported OBS version"));
+    }
 }
