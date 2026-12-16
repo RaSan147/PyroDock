@@ -58,7 +58,6 @@ class PeriodicSampler(QObject):
         next_due = time.monotonic()
         while not self._stop_event.is_set():
             self._wake_event.clear()
-            succeeded = False
             try:
                 result = self._sample()
             except Exception:
@@ -67,11 +66,11 @@ class PeriodicSampler(QObject):
                 if self._stop_event.is_set():
                     return
                 self.sample_ready.emit(result, time.monotonic())
-                succeeded = True
 
             next_due += self._interval
             now = time.monotonic()
             if next_due <= now:
-                next_due = now if succeeded else now + self._interval
+                missed_intervals = int((now - next_due) // self._interval) + 1
+                next_due += missed_intervals * self._interval
             if self._wake_event.wait(max(0.0, next_due - now)):
                 next_due = time.monotonic()

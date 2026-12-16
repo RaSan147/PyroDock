@@ -13,6 +13,52 @@ from pyrodock.plugins.gpu.plugin import (
 
 
 class GpuMonitorTests(unittest.TestCase):
+    def test_snapshot_uses_nvml_when_it_covers_all_windows_adapters(self):
+        nvml_module = SimpleNamespace(
+            nvmlInit=lambda: None,
+            nvmlDeviceGetCount=lambda: 1,
+        )
+        windows_payload = {
+            "engines": [{
+                "Name": "pid_0_luid_0x00000000_0x00000001_engtype_3D",
+                "UtilizationPercentage": 14,
+            }],
+            "memory": [{
+                "Name": "luid_0x00000000_0x00000001_phys_0",
+                "DedicatedUsage": 1024**3,
+                "SharedUsage": 0,
+            }],
+            "controllers": [{
+                "Name": "NVIDIA GPU",
+                "PNPDeviceID": r"PCI\VEN_10DE&DEV_2504",
+            }],
+        }
+        nvml_snapshot = [{
+            "index": 0,
+            "name": "NVIDIA GPU",
+            "vram_used_mb": 1024,
+            "vram_total_mb": 4096,
+            "gpu_percent": 14,
+            "temperature_c": 60,
+        }]
+
+        with patch.dict(sys.modules, {"pynvml": nvml_module}):
+            monitor = GpuMonitor()
+        monitor._windows_backend = True
+        with (
+            patch(
+                "pyrodock.plugins.gpu.monitor.subprocess.run",
+                return_value=SimpleNamespace(stdout=json.dumps(windows_payload)),
+            ),
+            patch.object(
+                monitor, "_nvml_snapshot", return_value=nvml_snapshot
+            ) as nvml_reader,
+        ):
+            snapshots = monitor.snapshot()
+
+        self.assertEqual(snapshots, nvml_snapshot)
+        nvml_reader.assert_called_once_with()
+
     def test_windows_counters_are_grouped_by_adapter_luid(self):
         snapshots = GpuMonitor._parse_windows_counters({
             "engines": [

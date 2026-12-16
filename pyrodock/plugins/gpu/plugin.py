@@ -7,14 +7,12 @@ from PySide6.QtWidgets import QMenu
 
 from ...core.plugin import Plugin, PluginContext
 from ...core.sampler import PeriodicSampler
-from ...ui.chart import HistoryChart
+from ...ui.chart import HISTORY_LENGTH, SAMPLE_INTERVAL_SECONDS, HistoryChart
 from ...ui.theme import Colors
 from ...ui.widgets import Tile
 from .monitor import GpuMonitor
 
 _FIGURE_SPACE = "\u2007"
-_HISTORY_LENGTH = 120
-_SAMPLE_INTERVAL_SECONDS = 0.5
 
 
 def _selected_temperature(snapshots: list[dict], mode: str | int) -> int | None:
@@ -64,12 +62,12 @@ class GpuPlugin(Plugin):
         self._gpu_available = False
         self._mode = ctx.config.get("mode", default="merged")
         self._history: deque[tuple[float, float, float, float | None]] = deque(
-            maxlen=_HISTORY_LENGTH + 1
+            maxlen=HISTORY_LENGTH + 1
         )
         self._chart: HistoryChart | None = None
         self._sampler = PeriodicSampler(
             self._sample,
-            _SAMPLE_INTERVAL_SECONDS,
+            SAMPLE_INTERVAL_SECONDS,
             "gpu-monitor",
             self,
         )
@@ -87,8 +85,8 @@ class GpuPlugin(Plugin):
                 ("Temp °C", Colors.DANGER),
             ],
             "0–100% / °C",
-            history_len=_HISTORY_LENGTH,
-            sample_interval=_SAMPLE_INTERVAL_SECONDS,
+            history_len=HISTORY_LENGTH,
+            sample_interval=SAMPLE_INTERVAL_SECONDS,
         )
         tile.add_detail_widget(self._chart)
         self._tile = tile

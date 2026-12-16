@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import statistics
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -12,6 +11,8 @@ from PySide6.QtWidgets import QWidget
 
 
 Sample = tuple[float, float]
+HISTORY_LENGTH = 120
+SAMPLE_INTERVAL_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -33,13 +34,13 @@ def interpolate_delayed_value(
         previous = sample
 
     if previous is None:
-        return samples[-1][1] if samples else None
+        return samples[0][1] if samples else None
     if following is None:
         return previous[1]
 
     duration = max(0.001, following[0] - previous[0])
     progress = max(0.0, min(1.0, (display_time - previous[0]) / duration))
-    eased = 1.0 - (1.0 - progress) ** 3
+    eased = progress * progress * (3.0 - 2.0 * progress)
     return previous[1] + (following[1] - previous[1]) * eased
 
 
@@ -49,8 +50,8 @@ class HistoryChart(QWidget):
         series: Sequence[tuple[str, str]],
         scale_label: str,
         *,
-        history_len: int = 60,
-        sample_interval: float = 1.0,
+        history_len: int = HISTORY_LENGTH,
+        sample_interval: float = SAMPLE_INTERVAL_SECONDS,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -65,7 +66,6 @@ class HistoryChart(QWidget):
         self._scale_label = scale_label
         self._history_len = history_len
         self._sample_interval = sample_interval
-        self._display_interval = sample_interval
         self.setFixedHeight(68)
         self.setAccessibleName("Usage history chart")
 
@@ -99,16 +99,6 @@ class HistoryChart(QWidget):
                 GraphSeries(definition.label, definition.color, tuple(points))
             )
         self._series = tuple(updated)
-        intervals = [
-            later[0] - earlier[0]
-            for earlier, later in zip(
-                self._series[0].samples, self._series[0].samples[1:]
-            )
-            if self._sample_interval * 0.5
-            <= later[0] - earlier[0]
-        ]
-        if intervals:
-            self._display_interval = statistics.median(intervals[-5:])
         self.update()
 
     def set_scale_label(self, label: str) -> None:
@@ -142,10 +132,16 @@ class HistoryChart(QWidget):
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
 
         now = time.monotonic()
-        display_time = now - self._display_interval
-        span = (self._history_len - 1) * self._display_interval
+        display_time = now - self._sample_interval
         for series in self._series:
-            self._draw_series(painter, plot, series, display_time, span)
+            self._draw_series(
+                painter,
+                plot,
+                series,
+                display_time,
+                self._history_len,
+                self._sample_interval,
+            )
 
     @staticmethod
     def _draw_series(
@@ -153,21 +149,23 @@ class HistoryChart(QWidget):
         plot: QRectF,
         series: GraphSeries,
         display_time: float,
-        span: float,
+        history_len: int,
+        sample_interval: float,
     ) -> None:
         if not series.samples:
             return
 
+        span = (history_len - 1) * sample_interval
+        start_time = display_time - span
         path = QPainterPath()
         started = False
-        last_visible: Sample | None = None
         width = plot.width()
         for timestamp, value in series.samples:
             if timestamp > display_time:
                 break
-            ratio = 1.0 - (display_time - timestamp) / span
-            if ratio < 0:
+            if timestamp < start_time:
                 continue
+            ratio = (timestamp - start_time) / span
             point = QPointF(
                 plot.left() + width * ratio,
                 plot.bottom() - plot.height() * max(0.0, min(100.0, value)) / 100.0,
@@ -177,27 +175,19 @@ class HistoryChart(QWidget):
             else:
                 path.moveTo(point)
                 started = True
-            last_visible = (timestamp, value)
 
-        if last_visible is not None:
-            value = interpolate_delayed_value(series.samples, display_time)
-            if value is not None:
-                path.lineTo(
-                    QPointF(
-                        plot.right(),
-                        plot.bottom()
-                        - plot.height() * max(0.0, min(100.0, value)) / 100.0,
-                    )
-                )
+        endpoint_value = interpolate_delayed_value(series.samples, display_time)
+        if endpoint_value is None:
+            return
+        endpoint = QPointF(
+            plot.right(),
+            plot.bottom()
+            - plot.height() * max(0.0, min(100.0, endpoint_value)) / 100.0,
+        )
+        if started:
+            path.lineTo(endpoint)
         else:
-            value = series.samples[-1][1]
-            path.moveTo(
-                QPointF(
-                    plot.right(),
-                    plot.bottom()
-                    - plot.height() * max(0.0, min(100.0, value)) / 100.0,
-                )
-            )
+            path.moveTo(endpoint)
 
         painter.setPen(QPen(QColor(series.color), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)

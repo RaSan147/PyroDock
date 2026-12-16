@@ -8,6 +8,27 @@ from pyrodock.core.sampler import PeriodicSampler
 
 
 class PeriodicSamplerTests(unittest.TestCase):
+    def test_slow_sampling_waits_before_starting_the_next_sample(self):
+        sample_starts = []
+
+        def sample():
+            sample_starts.append(time.monotonic())
+            time.sleep(0.06)
+
+        sampler = PeriodicSampler(sample, 0.02, "slow-test-sampler")
+        sampler.start()
+        try:
+            time.sleep(0.3)
+        finally:
+            sampler.stop()
+
+        intervals = [
+            later - earlier
+            for earlier, later in zip(sample_starts, sample_starts[1:])
+        ]
+        self.assertGreaterEqual(len(intervals), 2)
+        self.assertTrue(all(interval >= 0.075 for interval in intervals))
+
     def test_sampling_is_worker_thread_and_results_are_delivered_to_main_thread(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         main_thread = threading.get_ident()

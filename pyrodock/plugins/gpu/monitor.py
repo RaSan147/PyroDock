@@ -7,13 +7,14 @@ import sys
 
 
 class GpuMonitor:
-    """Monitor GPUs using Windows counters, with NVML as a fallback."""
+    """Use NVML when it covers every adapter; retain Windows counters for mixed GPUs."""
 
     def __init__(self):
         self._windows_backend = sys.platform == "win32"
         self._available = False
         self._count = 0
         self._pynvml = None
+        self._nvml_covers_all_adapters: bool | None = None
         try:
             import pynvml
             pynvml.nvmlInit()
@@ -29,8 +30,12 @@ class GpuMonitor:
 
     def snapshot(self) -> list[dict]:
         if self._windows_backend:
+            if self._nvml_covers_all_adapters:
+                return self._nvml_snapshot()
             snaps = self._windows_snapshot()
             if snaps:
+                if self._nvml_covers_all_adapters:
+                    return self._nvml_snapshot()
                 self._add_nvidia_data(snaps)
                 return [
                     {key: value for key, value in snapshot.items() if not key.startswith("_")}
@@ -103,6 +108,8 @@ class GpuMonitor:
             and str(row.get("PNPDeviceID", "")).upper().startswith("PCI\\")
             and row.get("Name")
         ]
+        if self._pynvml is not None:
+            self._nvml_covers_all_adapters = len(physical_controllers) == self._count
         if len(snapshots) == len(physical_controllers) == 1:
             snapshots[0]["name"] = physical_controllers[0]["Name"]
         return snapshots

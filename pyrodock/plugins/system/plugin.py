@@ -8,15 +8,13 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget
 
 from ...core.plugin import Plugin, PluginContext
 from ...core.sampler import PeriodicSampler
-from ...ui.chart import HistoryChart
+from ...ui.chart import HISTORY_LENGTH, SAMPLE_INTERVAL_SECONDS, HistoryChart
 from ...ui.icons import get_icon
 from ...ui.theme import Colors
 from ...ui.widgets import Tile
 from .monitor import SystemMonitor
 
 _FIGURE_SPACE = "\u2007"
-_HISTORY_LENGTH = 120
-_SAMPLE_INTERVAL_SECONDS = 0.5
 
 
 def _format_rate(bps: float) -> str:
@@ -91,15 +89,15 @@ class SystemHistory(QWidget):
         self._usage_chart = HistoryChart(
             [("CPU", Colors.ACCENT), ("RAM", Colors.WARNING)],
             "0–100%",
-            history_len=_HISTORY_LENGTH,
-            sample_interval=_SAMPLE_INTERVAL_SECONDS,
+            history_len=HISTORY_LENGTH,
+            sample_interval=SAMPLE_INTERVAL_SECONDS,
             parent=self,
         )
         self._network_chart = HistoryChart(
             [("DOWN", Colors.SUCCESS), ("UP", Colors.ACCENT)],
             f"max {_format_rate(1024)}",
-            history_len=_HISTORY_LENGTH,
-            sample_interval=_SAMPLE_INTERVAL_SECONDS,
+            history_len=HISTORY_LENGTH,
+            sample_interval=SAMPLE_INTERVAL_SECONDS,
             parent=self,
         )
         layout.addWidget(self._usage_chart)
@@ -142,13 +140,13 @@ class SystemPlugin(Plugin):
         self._monitor: SystemMonitor | None = None
         self._last_snap: dict | None = None
         self._history: deque[tuple[float, int, float, float, float]] = deque(
-            maxlen=_HISTORY_LENGTH + 1
+            maxlen=HISTORY_LENGTH + 1
         )
         self._chart: SystemHistory | None = None
         self._network_rates: NetworkRates | None = None
         self._sampler = PeriodicSampler(
             self._sample,
-            _SAMPLE_INTERVAL_SECONDS,
+            SAMPLE_INTERVAL_SECONDS,
             "system-monitor",
             self,
         )

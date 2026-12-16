@@ -769,8 +769,8 @@ pub fn detail_text(text: impl Into<SharedString>, color: Rgba) -> AnyElement {
 
 /// Draw time-positioned sample series.
 ///
-/// The chart displays the sample stream delayed by one sample interval and eases the
-/// segment at the right edge, so a newly arrived sample does not make the line jump.
+/// The chart displays the sample stream delayed by one sample interval, fades old data
+/// at the left horizon, and eases the segment at the right edge.
 pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
     let series = std::sync::Arc::new(series);
     div()
@@ -801,8 +801,7 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
                     if series.samples.is_empty() {
                         continue;
                     }
-                    let mut builder = PathBuilder::stroke(px(1.5));
-                    let mut started = false;
+                    let mut points = Vec::new();
                     let mut last_visible: Option<(Instant, f32)> = None;
                     for &(at, value) in &series.samples {
                         if at > display_time {
@@ -815,12 +814,7 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
                         }
                         let x = left + px(width * ratio);
                         let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
-                        if started {
-                            builder.line_to(point(x, y));
-                        } else {
-                            builder.move_to(point(x, y));
-                            started = true;
-                        }
+                        points.push((x, y, ratio));
                         last_visible = Some((at, value));
                     }
                     if let Some((prev_at, prev_value)) = last_visible {
@@ -839,19 +833,47 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
                             let eased = 1.0 - (1.0 - progress).powi(3);
                             let value = prev_value + (next_value - prev_value) * eased;
                             let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
-                            builder.line_to(point(right, y));
+                            points.push((right, y, 1.0));
                         } else {
                             // No newer sample yet: hold the latest value to the right edge.
                             let y = bottom - px(height * (prev_value.clamp(0.0, 100.0) / 100.0));
-                            builder.line_to(point(right, y));
+                            points.push((right, y, 1.0));
                         }
                     } else if let Some(&(_, value)) = series.samples.last() {
                         // Just started sampling: show the first value at the right edge.
                         let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
-                        builder.move_to(point(right, y));
+                        points.push((right, y, 1.0));
                     }
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, series.color);
+                    let fade_horizon = 0.12;
+                    let fade_end = points
+                        .windows(2)
+                        .position(|segment| (segment[0].2 + segment[1].2) * 0.5 >= fade_horizon)
+                        .unwrap_or(points.len().saturating_sub(1));
+                    for segment in points.windows(2).take(fade_end) {
+                        let (x1, y1, ratio1) = segment[0];
+                        let (x2, y2, ratio2) = segment[1];
+                        let fade_progress =
+                            (((ratio1 + ratio2) * 0.5) / fade_horizon).clamp(0.0, 1.0);
+                        let mut tint = series.color;
+                        tint.a *= fade_progress * fade_progress * (3.0 - 2.0 * fade_progress);
+                        let mut builder = PathBuilder::stroke(px(1.5));
+                        builder.move_to(point(x1, y1));
+                        builder.line_to(point(x2, y2));
+                        if let Ok(path) = builder.build() {
+                            window.paint_path(path, tint);
+                        }
+                    }
+                    if let Some(&(x, y, _)) = points.get(fade_end) {
+                        let mut builder = PathBuilder::stroke(px(1.5));
+                        builder.move_to(point(x, y));
+                        for &(x, y, _) in points.iter().skip(fade_end + 1) {
+                            builder.line_to(point(x, y));
+                        }
+                        if points.len() > fade_end + 1 {
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(path, series.color);
+                            }
+                        }
                     }
                 }
             },
