@@ -1136,8 +1136,14 @@ impl DockView {
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
                 let height = f32::from(window.bounds().size.height);
+                let menu_height = (this.plugins.len() as f32 * 26.0 + 8.0).min(260.0);
+                let y = if this.expanded_upward {
+                    FOOTER_HEIGHT + 2.0
+                } else {
+                    (height - 36.0 - menu_height).max(8.0)
+                };
                 this.open_toggles_menu(
-                    point(px(8.), px(height - 36.)),
+                    point(px(8.), px(y)),
                     window,
                     cx,
                 );
@@ -1333,13 +1339,23 @@ impl Render for MenuView {
                 .child(item.label.clone());
             if !item.disabled {
                 if let Some(command) = item.command.clone() {
+                    let right_click_command = command.clone();
                     row = row
                         .cursor_pointer()
                         .hover(|style| style.bg(color::MENU_ITEM_SELECTED))
                         .on_click(cx.listener(move |this, _event, window, cx| {
                             cx.stop_propagation();
                             this.activate(command.clone(), window, cx);
-                        }));
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(
+                                move |this, _event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.activate(right_click_command.clone(), window, cx);
+                                },
+                            ),
+                        );
                 }
             }
             panel = panel.child(row);
