@@ -283,7 +283,8 @@ class DockWindow(QWidget):
             target = min(desired, max(COLLAPSED_HEIGHT, space_below))
             target_y = self.y()
 
-        self._expanded_height = target
+        if self._active_plugin_id is None:
+            self._expanded_height = target
         self._animate_height(target, animated, target_y=target_y)
 
     def _collapse(self, animated: bool = True) -> None:
@@ -362,9 +363,12 @@ class DockWindow(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self._expanded:
+        if not self._expanded:
+            return
+        # Pill plugin height is not the dock's last expand height.
+        if self._active_plugin_id is None:
             self._expanded_height = self.height()
-            self._save_geometry()
+        self._save_geometry()
 
     def _save_geometry(self) -> None:
         height = self._expanded_height or DEFAULT_EXPANDED_HEIGHT

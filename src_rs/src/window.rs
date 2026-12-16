@@ -87,8 +87,11 @@ pub struct DockView {
     plugins: Vec<Box<dyn Plugin>>,
     expanded: bool,
     expanded_upward: bool,
+    /// Last full-dock expand height. A pill opening one plugin must not replace this.
     expanded_height: f32,
     expanded_height_manual: bool,
+    /// Height the current expanded content is laid out at (dock or one plugin).
+    layout_height: f32,
     /// Height of the visible content layer inside the fixed window envelope.
     visual_height: f32,
     reveal: Option<Reveal>,
@@ -353,6 +356,7 @@ impl DockView {
             expanded_upward: initial_upward,
             expanded_height,
             expanded_height_manual,
+            layout_height: expanded_height,
             visual_height: COLLAPSED_HEIGHT,
             reveal: None,
             settle_pending: false,
@@ -479,13 +483,18 @@ impl DockView {
         self.logical_width = width;
         self.logical_height = height;
         if self.expanded && height_changed && chrome::is_native_resizing() {
-            self.expanded_height = height.max(COLLAPSED_HEIGHT);
-            self.visual_height = self.expanded_height;
-            if !self.expanded_height_manual {
-                self.expanded_height_manual = true;
-                self.config
-                    .borrow_mut()
-                    .set(&["window", "manual_height"], Value::Bool(true));
+            let height = height.max(COLLAPSED_HEIGHT);
+            self.layout_height = height;
+            self.visual_height = height;
+            // A dedicated plugin view is a different size from the full dock.
+            if self.active_plugin.is_none() {
+                self.expanded_height = height;
+                if !self.expanded_height_manual {
+                    self.expanded_height_manual = true;
+                    self.config
+                        .borrow_mut()
+                        .set(&["window", "manual_height"], Value::Bool(true));
+                }
             }
         }
         self.remember_geometry(window);
@@ -686,7 +695,10 @@ impl DockView {
             self.logical_height = target;
         }
         self.expanded = true;
-        self.expanded_height = target;
+        self.layout_height = target;
+        if self.active_plugin.is_none() {
+            self.expanded_height = target;
+        }
         chrome::set_resize_state(true, upward);
         self.start_reveal(target, cx);
         cx.notify();
@@ -1670,7 +1682,7 @@ impl Render for DockView {
         // the native window (the envelope) never moves or resizes, so no frame can
         // be composed with stale geometry.
         let stack_height = if self.shows_content() {
-            self.expanded_height
+            self.layout_height
                 .max(self.visual_height)
                 .max(COLLAPSED_HEIGHT)
         } else {
