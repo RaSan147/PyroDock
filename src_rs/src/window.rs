@@ -81,7 +81,7 @@ pub struct DockView {
     pending_height: Option<f32>,
     active_plugin: Option<&'static str>,
     dock_window: Option<WindowHandle<DockView>>,
-    menu_window_open: bool,
+    menu_window_count: usize,
     slider_drag: Option<SliderDrag>,
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
@@ -161,7 +161,7 @@ impl DockView {
                     continue;
                 };
                 let updated = handle.update(cx, |dock, window, cx| {
-                    if !window.is_window_active() && !dock.menu_window_open {
+                    if !window.is_window_active() && dock.menu_window_count == 0 {
                         dock.collapse(window, cx);
                     }
                     if !chrome::is_native_resizing() {
@@ -224,7 +224,7 @@ impl DockView {
             pending_height: None,
             active_plugin: None,
             dock_window: None,
-            menu_window_open: false,
+            menu_window_count: 0,
             slider_drag: None,
             subscriptions: Vec::new(),
             pending_initial_expand: false,
@@ -240,7 +240,7 @@ impl DockView {
             this.on_window_bounds_changed(window);
         });
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && !this.menu_window_open {
+            if !window.is_window_active() && this.menu_window_count == 0 {
                 this.collapse(window, cx);
             }
         });
@@ -542,7 +542,7 @@ impl DockView {
             ));
         }
         items.push(ContextMenuItem::separator());
-        items.push(ContextMenuItem::action("Quit", MenuCommand::Quit));
+        items.push(ContextMenuItem::action("Quit PowerDock", MenuCommand::Quit));
         self.open_menu_window(items, position, window, cx);
     }
 
@@ -552,7 +552,7 @@ impl DockView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let items: Vec<ContextMenuItem> = self
+        let mut items: Vec<ContextMenuItem> = self
             .plugins
             .iter()
             .map(|plugin| {
@@ -567,6 +567,8 @@ impl DockView {
                 )
             })
             .collect();
+        items.push(ContextMenuItem::separator());
+        items.push(ContextMenuItem::action("Quit PowerDock", MenuCommand::Quit));
         self.open_menu_window(items, position, window, cx);
     }
 
@@ -586,7 +588,7 @@ impl DockView {
         if entries.is_empty() {
             return;
         }
-        let items = entries
+        let mut items: Vec<ContextMenuItem> = entries
             .into_iter()
             .map(|entry| {
                 if entry.separator {
@@ -603,6 +605,8 @@ impl DockView {
                 }
             })
             .collect();
+        items.push(ContextMenuItem::separator());
+        items.push(ContextMenuItem::action("Quit PowerDock", MenuCommand::Quit));
         self.open_menu_window(items, position, window, cx);
     }
 
@@ -675,7 +679,7 @@ impl DockView {
         let x = f32::from(screen_position.x).clamp(min_x, max_x);
         let y = f32::from(screen_position.y).clamp(min_y, max_y);
 
-        self.menu_window_open = true;
+        self.menu_window_count += 1;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(x), px(y)),
@@ -1136,7 +1140,7 @@ impl DockView {
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
                 let height = f32::from(window.bounds().size.height);
-                let menu_height = (this.plugins.len() as f32 * 26.0 + 8.0).min(260.0);
+                let menu_height = (this.plugins.len() as f32 * 26.0 + 43.0).min(260.0);
                 let y = if this.expanded_upward {
                     FOOTER_HEIGHT + 2.0
                 } else {
@@ -1257,7 +1261,7 @@ impl MenuView {
         self.closed = true;
         let dock_window = self.dock_window;
         let _ = dock_window.update(cx, |dock, _dock_window, cx| {
-            dock.menu_window_open = false;
+            dock.menu_window_count = dock.menu_window_count.saturating_sub(1);
             cx.notify();
         });
         window.remove_window();
@@ -1271,7 +1275,7 @@ impl MenuView {
         let dock_window = self.dock_window;
         let quitting = matches!(command, MenuCommand::Quit);
         let _ = dock_window.update(cx, |dock, dock_window, cx| {
-            dock.menu_window_open = false;
+            dock.menu_window_count = dock.menu_window_count.saturating_sub(1);
             dock.run_menu_command(command, dock_window, cx);
         });
         window.remove_window();
