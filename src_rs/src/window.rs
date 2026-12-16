@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, PlatformDisplay, Point, SharedString, Subscription, Window, WindowBackgroundAppearance,
-    WindowControlArea, div, point, px, rgb, size, svg,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, TaskExt, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
+    WindowOptions, div, point, px, size, svg,
 };
 use serde_json::Value;
 
 use crate::chrome;
 use crate::config::Config;
 use crate::icons::icon_path;
-use crate::plugin::{Header, MenuEntry, Plugin, Status, rjust_figure};
+use crate::plugin::{MenuEntry, Plugin, Status};
 use crate::theme::{color, font, radius};
 use crate::widgets::{self, icon_box};
 
@@ -63,12 +64,6 @@ impl ContextMenuItem {
     }
 }
 
-#[derive(Clone)]
-struct ContextMenu {
-    position: Point<Pixels>,
-    items: Vec<ContextMenuItem>,
-}
-
 struct ResizeDrag {
     start: Point<Pixels>,
     start_bounds: Bounds<Pixels>,
@@ -83,7 +78,8 @@ pub struct DockView {
     expanded_upward: bool,
     expanded_height: f32,
     active_plugin: Option<&'static str>,
-    context_menu: Option<ContextMenu>,
+    dock_window: Option<WindowHandle<DockView>>,
+    menu_window_open: bool,
     resize_drag: Option<ResizeDrag>,
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
@@ -202,7 +198,8 @@ impl DockView {
             expanded_upward: false,
             expanded_height,
             active_plugin: None,
-            context_menu: None,
+            dock_window: None,
+            menu_window_open: false,
             resize_drag: None,
             subscriptions: Vec::new(),
             pending_initial_expand: false,
@@ -211,12 +208,13 @@ impl DockView {
     }
 
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        chrome::configure_window(window);
+        self.dock_window = window.window_handle().downcast::<DockView>();
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, _cx| {
             this.remember_geometry(window);
         });
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.context_menu = None;
+            if !window.is_window_active() && !this.menu_window_open {
                 this.collapse(window, cx);
             }
         });
@@ -430,7 +428,12 @@ impl DockView {
         }
     }
 
-    fn open_root_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn open_root_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut items = vec![ContextMenuItem::action(
             if self.expanded { "Collapse" } else { "Expand" },
             MenuCommand::ToggleExpand,
@@ -444,11 +447,15 @@ impl DockView {
         }
         items.push(ContextMenuItem::separator());
         items.push(ContextMenuItem::action("Quit", MenuCommand::Quit));
-        self.context_menu = Some(ContextMenu { position, items });
-        cx.notify();
+        self.open_menu_window(items, position, window, cx);
     }
 
-    fn open_toggles_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn open_toggles_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let items: Vec<ContextMenuItem> = self
             .plugins
             .iter()
@@ -459,18 +466,14 @@ impl DockView {
                 )
             })
             .collect();
-        if items.is_empty() {
-            self.context_menu = None;
-        } else {
-            self.context_menu = Some(ContextMenu { position, items });
-        }
-        cx.notify();
+        self.open_menu_window(items, position, window, cx);
     }
 
     fn open_plugin_menu(
         &mut self,
         plugin_id: &'static str,
         position: Point<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let entries: Vec<MenuEntry> = self
@@ -480,8 +483,6 @@ impl DockView {
             .map(|plugin| plugin.menu())
             .unwrap_or_default();
         if entries.is_empty() {
-            self.context_menu = None;
-            cx.notify();
             return;
         }
         let items = entries
@@ -501,8 +502,65 @@ impl DockView {
                 }
             })
             .collect();
-        self.context_menu = Some(ContextMenu { position, items });
-        cx.notify();
+        self.open_menu_window(items, position, window, cx);
+    }
+
+    fn open_menu_window(
+        &mut self,
+        items: Vec<ContextMenuItem>,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let Some(dock_window) = self.dock_window else {
+            return;
+        };
+        let width = 200.0_f32;
+        let height = menu_height(&items);
+        let screen_position = window.bounds().origin + position;
+        let area = window
+            .display(cx)
+            .or_else(|| cx.primary_display())
+            .map(|display| display.visible_bounds())
+            .unwrap_or_else(|| {
+                Bounds::new(Point::default(), size(px(1280.), px(720.)))
+            });
+        let min_x = f32::from(area.origin.x);
+        let min_y = f32::from(area.origin.y);
+        let max_x = (min_x + f32::from(area.size.width) - width).max(min_x);
+        let max_y = (min_y + f32::from(area.size.height) - height).max(min_y);
+        let x = f32::from(screen_position.x).clamp(min_x, max_x);
+        let y = f32::from(screen_position.y).clamp(min_y, max_y);
+
+        self.menu_window_open = true;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(x), px(y)),
+                size(px(width), px(height)),
+            ))),
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        cx.open_window(options, move |_, cx| {
+            cx.new(|_| MenuView {
+                items,
+                dock_window,
+                activation_subscription: None,
+                has_been_active: false,
+                closed: false,
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn run_menu_command(
@@ -511,7 +569,6 @@ impl DockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.context_menu = None;
         match command {
             MenuCommand::Plugin(plugin_id, action) => {
                 if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
@@ -600,9 +657,9 @@ impl DockView {
                 .h(px(24.))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.open_toggles_menu(event.position, cx);
+                        this.open_toggles_menu(event.position, window, cx);
                     }),
                 );
             for plugin in &self.plugins {
@@ -646,9 +703,9 @@ impl DockView {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.open_plugin_menu(id, event.position, cx);
+                            this.open_plugin_menu(id, event.position, window, cx);
                         }),
                     );
                 bar = bar.child(pill);
@@ -821,9 +878,9 @@ impl DockView {
             .pb(px(3.))
             .on_mouse_down(
                 MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_toggles_menu(event.position, cx);
+                    this.open_toggles_menu(event.position, window, cx);
                 }),
             )
             .child(grip)
@@ -893,9 +950,9 @@ impl DockView {
             }
             card = card.on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_plugin_menu(id, event.position, cx);
+                    this.open_plugin_menu(id, event.position, window, cx);
                 }),
             );
             tiles.push(card.into_any_element());
@@ -913,9 +970,13 @@ impl DockView {
             .cursor(CursorStyle::ResizeUpLeftDownRight)
             .child(
                 svg()
-                    .path(icon_path("chevron-down"))
-                    .size(px(12.))
-                    .text_color(color::TEXT_MUTED),
+                    .path(icon_path(if self.expanded_upward {
+                        "resize-up"
+                    } else {
+                        "resize"
+                    }))
+                    .size(px(14.))
+                    .text_color(color::TEXT_SECONDARY),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -991,46 +1052,89 @@ impl DockView {
         cx.notify();
     }
 
-    fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<(AnyElement, AnyElement)> {
-        let menu = self.context_menu.clone()?;
-        let backdrop = div()
-            .id("menu-backdrop")
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .size_full()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _event, _window, cx| {
-                    cx.stop_propagation();
-                    this.context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                    cx.stop_propagation();
-                    this.open_root_menu(event.position, cx);
-                }),
-            )
-            .into_any_element();
+}
+
+fn menu_height(items: &[ContextMenuItem]) -> f32 {
+    items
+        .iter()
+        .map(|item| if item.separator { 9.0 } else { 26.0 })
+        .sum::<f32>()
+        + 8.0
+}
+
+struct MenuView {
+    items: Vec<ContextMenuItem>,
+    dock_window: WindowHandle<DockView>,
+    activation_subscription: Option<Subscription>,
+    has_been_active: bool,
+    closed: bool,
+}
+
+impl MenuView {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        let dock_window = self.dock_window;
+        let _ = dock_window.update(cx, |dock, dock_window, cx| {
+            dock.menu_window_open = false;
+            if !dock_window.is_window_active() {
+                dock.collapse(dock_window, cx);
+            }
+            cx.notify();
+        });
+        window.remove_window();
+    }
+
+    fn activate(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        let dock_window = self.dock_window;
+        let quitting = matches!(command, MenuCommand::Quit);
+        let _ = dock_window.update(cx, |dock, dock_window, cx| {
+            dock.menu_window_open = false;
+            dock.run_menu_command(command, dock_window, cx);
+        });
+        window.remove_window();
+        if !quitting {
+            let _ = dock_window.update(cx, |_dock, dock_window, _cx| {
+                dock_window.activate_window();
+            });
+        }
+    }
+}
+
+impl Render for MenuView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activation_subscription.is_none() {
+            self.activation_subscription = Some(cx.observe_window_activation(
+                window,
+                |this, window, cx| {
+                    if window.is_window_active() {
+                        this.has_been_active = true;
+                    } else if this.has_been_active {
+                        this.close(window, cx);
+                    }
+                },
+            ));
+        }
 
         let mut panel = div()
-            .id("context-menu")
-            .absolute()
-            .left(menu.position.x)
-            .top(menu.position.y)
-            .min_w(px(190.))
+            .size_full()
+            .flex()
+            .flex_col()
             .p(px(4.))
             .rounded(radius::MENU)
             .bg(color::MENU_BG)
             .border_1()
             .border_color(color::MENU_BORDER)
-            .occlude()
-            .shadow_lg();
-        for (index, item) in menu.items.into_iter().enumerate() {
+            .shadow_lg()
+            .font_family(font::FAMILY)
+            .text_color(color::TEXT_PRIMARY);
+        for (index, item) in self.items.iter().enumerate() {
             if item.separator {
                 panel = panel.child(
                     div()
@@ -1043,8 +1147,10 @@ impl DockView {
             }
             let mut row = div()
                 .id(SharedString::from(format!("menu-item-{index}")))
+                .h(px(26.))
                 .px(px(12.))
-                .py(px(5.))
+                .flex()
+                .items_center()
                 .rounded(radius::MENUITEM)
                 .text_size(font::MENU_SIZE)
                 .text_color(if item.disabled {
@@ -1052,21 +1158,21 @@ impl DockView {
                 } else {
                     color::TEXT_PRIMARY
                 })
-                .child(item.label);
+                .child(item.label.clone());
             if !item.disabled {
-                if let Some(command) = item.command {
+                if let Some(command) = item.command.clone() {
                     row = row
                         .cursor_pointer()
                         .hover(|style| style.bg(color::MENU_ITEM_SELECTED))
                         .on_click(cx.listener(move |this, _event, window, cx| {
                             cx.stop_propagation();
-                            this.run_menu_command(command.clone(), window, cx);
+                            this.activate(command.clone(), window, cx);
                         }));
                 }
             }
             panel = panel.child(row);
         }
-        Some((backdrop, panel.into_any_element()))
+        panel
     }
 }
 
@@ -1094,27 +1200,16 @@ impl Render for DockView {
             .flex_col()
             .rounded(radius::ROOT)
             .bg(color::ROOT_BG)
-            .border_1()
-            .border_color(color::ROOT_BORDER)
             .overflow_hidden()
             .font_family(font::FAMILY)
             .text_color(color::TEXT_PRIMARY)
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                    this.open_root_menu(event.position, cx);
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_root_menu(event.position, window, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event, window, cx| {
-                this.handle_resize_move(event, window, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _event, _window, cx| {
-                    this.resize_drag = None;
-                    cx.notify();
-                }),
-            );
+            ;
 
         if self.expanded {
             let tiles = self.render_tiles(cx);
@@ -1144,9 +1239,45 @@ impl Render for DockView {
             root = root.child(header);
         }
 
-        if let Some((backdrop, panel)) = self.render_menu(cx) {
-            root = root.child(backdrop).child(panel);
-        }
+        let weak = cx.weak_entity();
+        let drag_listener = gpui::canvas(
+            |_, _, _| (),
+            move |_bounds, _, window, _cx| {
+                let move_entity = weak.clone();
+                window.on_mouse_event(
+                    move |event: &MouseMoveEvent, _phase, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            move_entity
+                                .update(cx, |this, cx| {
+                                    this.handle_resize_move(event, window, cx);
+                                })
+                                .ok();
+                        }
+                    },
+                );
+                let up_entity = weak.clone();
+                window.on_mouse_event(
+                    move |_event: &MouseUpEvent, _phase, _window, cx| {
+                        up_entity
+                            .update(cx, |this, cx| {
+                                if this.resize_drag.is_some() {
+                                    this.resize_drag = None;
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                );
+            },
+        );
+        root = root.child(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .child(drag_listener),
+        );
         root
     }
 }

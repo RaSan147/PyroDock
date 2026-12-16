@@ -1,5 +1,5 @@
 /target/
 /config.json
+/test-config.json
 *.log
-screenshot*.png
-crop-*.png
+*.png
