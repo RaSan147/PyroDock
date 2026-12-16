@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, TaskExt, Window,
+    Pixels, Point, SharedString, Subscription, TaskExt, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size, svg,
 };
@@ -64,13 +64,6 @@ impl ContextMenuItem {
     }
 }
 
-struct ResizeDrag {
-    start: Point<Pixels>,
-    start_bounds: Bounds<Pixels>,
-    upward: bool,
-    max_height: f32,
-}
-
 struct SliderDrag {
     plugin_id: &'static str,
     control: &'static str,
@@ -89,7 +82,6 @@ pub struct DockView {
     active_plugin: Option<&'static str>,
     dock_window: Option<WindowHandle<DockView>>,
     menu_window_open: bool,
-    resize_drag: Option<ResizeDrag>,
     slider_drag: Option<SliderDrag>,
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
@@ -172,6 +164,9 @@ impl DockView {
                     if !window.is_window_active() && !dock.menu_window_open {
                         dock.collapse(window, cx);
                     }
+                    if !chrome::is_native_resizing() {
+                        dock.save_config();
+                    }
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -230,7 +225,6 @@ impl DockView {
             active_plugin: None,
             dock_window: None,
             menu_window_open: false,
-            resize_drag: None,
             slider_drag: None,
             subscriptions: Vec::new(),
             pending_initial_expand: false,
@@ -241,6 +235,7 @@ impl DockView {
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         chrome::configure_window(window);
         self.dock_window = window.window_handle().downcast::<DockView>();
+        chrome::set_resize_state(false, self.expanded_upward);
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, _cx| {
             this.on_window_bounds_changed(window);
         });
@@ -348,9 +343,6 @@ impl DockView {
         }
 
         self.remember_geometry(window);
-        if self.resize_drag.is_none() {
-            let _ = self.config.borrow_mut().save();
-        }
     }
 
     fn remember_geometry(&mut self, window: &Window) {
@@ -465,6 +457,7 @@ impl DockView {
         self.expanded = true;
         self.expanded_upward = upward;
         self.expanded_height = target;
+        chrome::set_resize_state(true, upward);
         self.pending_height = Some(target);
         chrome::set_window_rect(
             window,
@@ -491,7 +484,7 @@ impl DockView {
             y
         };
         self.expanded = false;
-        self.resize_drag = None;
+        chrome::set_resize_state(false, self.expanded_upward);
         self.pending_height = Some(COLLAPSED_HEIGHT);
         chrome::set_window_rect(
             window,
@@ -1114,7 +1107,6 @@ impl DockView {
             .flex()
             .items_center()
             .justify_center()
-            .cursor(CursorStyle::ResizeUpLeftDownRight)
             .child(
                 svg()
                     .path(icon_path(if self.expanded_upward {
@@ -1124,33 +1116,6 @@ impl DockView {
                     }))
                     .size(px(14.))
                     .text_color(color::TEXT_SECONDARY),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let bounds = window.bounds();
-                    let upward = this.expanded_upward;
-                    let area = window
-                        .display(cx)
-                        .map(|display| display.visible_bounds())
-                        .unwrap_or(bounds);
-                    let area_top = f32::from(area.origin.y);
-                    let area_bottom = area_top + f32::from(area.size.height);
-                    let max_height = if upward {
-                        f32::from(bounds.origin.y + bounds.size.height) - area_top
-                    } else {
-                        area_bottom - f32::from(bounds.origin.y)
-                    }
-                    .max(MIN_EXPANDED_HEIGHT);
-                    this.resize_drag = Some(ResizeDrag {
-                        start: event.position,
-                        start_bounds: bounds,
-                        upward,
-                        max_height,
-                    });
-                    cx.notify();
-                }),
             );
         let settings = div()
             .id("dock-settings")
@@ -1188,54 +1153,6 @@ impl DockView {
             .child(settings)
             .child(grip)
             .into_any_element()
-    }
-
-    fn handle_resize_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(drag) = self.resize_drag.as_ref() else {
-            return;
-        };
-        if !self.expanded {
-            self.resize_drag = None;
-            return;
-        }
-        if !event.dragging() {
-            return;
-        }
-        let delta_x = f32::from(event.position.x - drag.start.x);
-        let delta_y = f32::from(event.position.y - drag.start.y);
-        let start_x = f32::from(drag.start_bounds.origin.x);
-        let start_y = f32::from(drag.start_bounds.origin.y);
-        let start_w = f32::from(drag.start_bounds.size.width);
-        let start_h = f32::from(drag.start_bounds.size.height);
-        let new_w = (start_w + delta_x).clamp(MIN_WIDTH, MAX_WIDTH);
-        let (new_h, new_y) = if drag.upward {
-            let height = (start_h - delta_y).clamp(MIN_EXPANDED_HEIGHT, drag.max_height);
-            (height, start_y + start_h - height)
-        } else {
-            (
-                (start_h + delta_y).clamp(MIN_EXPANDED_HEIGHT, drag.max_height),
-                start_y,
-            )
-        };
-        self.expanded_height = new_h;
-        self.pending_height = Some(new_h);
-        if !self.expanded_height_manual {
-            self.expanded_height_manual = true;
-            self.config.borrow_mut().set(
-                &["window", "manual_height"],
-                Value::Bool(true),
-            );
-        }
-        chrome::set_window_rect(
-            window,
-            Bounds::new(point(px(start_x), px(new_y)), size(px(new_w), px(new_h))),
-        );
-        cx.notify();
     }
 
     pub fn begin_slider_drag(
@@ -1494,47 +1411,6 @@ impl Render for DockView {
             root = root.child(header);
         }
 
-        let weak = cx.weak_entity();
-        let drag_listener = gpui::canvas(
-            |_, _, _| (),
-            move |_bounds, _, window, _cx| {
-                let move_entity = weak.clone();
-                window.on_mouse_event(
-                    move |event: &MouseMoveEvent, _phase, window, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            move_entity
-                                .update(cx, |this, cx| {
-                                    this.handle_resize_move(event, window, cx);
-                                })
-                                .ok();
-                        }
-                    },
-                );
-                let up_entity = weak.clone();
-                window.on_mouse_event(
-                    move |_event: &MouseUpEvent, _phase, window, cx| {
-                        up_entity
-                            .update(cx, |this, cx| {
-                                if this.resize_drag.is_some() {
-                                    this.resize_drag = None;
-                                    this.remember_geometry(window);
-                                    this.save_config();
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                    },
-                );
-            },
-        );
-        root = root.child(
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .child(drag_listener),
-        );
         root
     }
 }

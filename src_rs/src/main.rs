@@ -56,10 +56,9 @@ fn main() {
                     show: true,
                     kind: WindowKind::PopUp,
                     is_movable: true,
-                    // Native edge/top resize hit-testing would let the collapsed dock
-                    // be resized into an empty void. Resizing is handled only by the
-                    // footer grip while expanded.
-                    is_resizable: false,
+                    // Native resizing is enabled while expanded; the window subclass
+                    // suppresses edge hits while collapsed so it cannot grow into a void.
+                    is_resizable: true,
                     is_minimizable: false,
                     window_background: chrome::backdrop(),
                     app_id: Some("powerdock".into()),

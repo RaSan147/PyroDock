@@ -9,15 +9,20 @@ mod platform {
     use super::*;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::mem::size_of;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use std::sync::mpsc::{self, Sender};
-    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         DwmSetWindowAttribute,
     };
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
+        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCHITTEST,
     };
 
     struct RectCommand {
@@ -29,6 +34,65 @@ mod platform {
     }
 
     static RESIZE_TX: OnceLock<Sender<RectCommand>> = OnceLock::new();
+    static RESIZE_ENABLED: AtomicBool = AtomicBool::new(false);
+    static EXPANDED_UPWARD: AtomicBool = AtomicBool::new(false);
+    static NATIVE_RESIZING: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_resize_state(expanded: bool, upward: bool) {
+        RESIZE_ENABLED.store(expanded, Ordering::Relaxed);
+        EXPANDED_UPWARD.store(upward, Ordering::Relaxed);
+    }
+
+    pub fn is_native_resizing() -> bool {
+        NATIVE_RESIZING.load(Ordering::Relaxed)
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _refdata: usize,
+    ) -> LRESULT {
+        if message == WM_ENTERSIZEMOVE {
+            NATIVE_RESIZING.store(true, Ordering::Relaxed);
+            return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+        }
+        if message == WM_EXITSIZEMOVE {
+            NATIVE_RESIZING.store(false, Ordering::Relaxed);
+            return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+        }
+        if message == WM_NCHITTEST {
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            let code = result.0 as u32;
+            if !RESIZE_ENABLED.load(Ordering::Relaxed) {
+                if (HTLEFT..=HTBOTTOMRIGHT).contains(&code) || code == HTBOTTOM || code == HTTOP {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                return result;
+            }
+            let mut point = POINT {
+                x: (lparam.0 & 0xffff) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+            };
+            let _ = unsafe { ScreenToClient(hwnd, &mut point) };
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok()
+                && point.x >= rect.right - 34
+            {
+                let upward = EXPANDED_UPWARD.load(Ordering::Relaxed);
+                if upward && point.y <= 34 {
+                    return LRESULT(HTTOPRIGHT as isize);
+                }
+                if !upward && point.y >= rect.bottom - 34 {
+                    return LRESULT(HTBOTTOMRIGHT as isize);
+                }
+            }
+            return result;
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
 
     fn resize_sender() -> &'static Sender<RectCommand> {
         RESIZE_TX.get_or_init(|| {
@@ -74,6 +138,7 @@ mod platform {
         };
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(subclass_proc), 0x5044, 0);
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -141,6 +206,24 @@ pub fn configure_window(window: &Window) {
 
 #[cfg(not(windows))]
 pub fn configure_window(_window: &Window) {}
+
+#[cfg(windows)]
+pub fn set_resize_state(expanded: bool, upward: bool) {
+    platform::set_resize_state(expanded, upward);
+}
+
+#[cfg(not(windows))]
+pub fn set_resize_state(_expanded: bool, _upward: bool) {}
+
+#[cfg(windows)]
+pub fn is_native_resizing() -> bool {
+    platform::is_native_resizing()
+}
+
+#[cfg(not(windows))]
+pub fn is_native_resizing() -> bool {
+    false
+}
 
 #[cfg(windows)]
 pub fn set_window_rect(window: &mut Window, bounds: Bounds<Pixels>) {

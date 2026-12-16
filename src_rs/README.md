@@ -21,9 +21,10 @@ argument to use a file other than `config.json` in the working directory.
 - Frameless, always-on-top dock window with Mica backdrop, dark glass root,
   drag grip, expand/collapse, blur-to-collapse, upward expansion when there is
   not enough room below, a footer resize grip, popup right-click menus, pill
-  visibility toggles, and geometry/expanded-state persistence. Native edge
-  resizing is disabled so the collapsed dock cannot be resized into an empty
-  window.
+  visibility toggles, and geometry/expanded-state persistence. While expanded,
+  resizing uses the native Windows resize loop (edges/top or the footer grip);
+  while collapsed, edge hit-testing is suppressed so it cannot be resized into
+  an empty window.
 - The first expanded height follows the dock content, capped to the display
   work area and scrolls when content is taller. Dragging the footer grip
   remembers a manual height (`window.manual_height`).
