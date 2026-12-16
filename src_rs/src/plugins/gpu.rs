@@ -15,7 +15,6 @@ use crate::window::DockView;
 
 #[derive(Clone)]
 struct GpuSnap {
-    index: usize,
     name: String,
     vram_used_mb: u64,
     vram_total_mb: u64,
@@ -111,7 +110,6 @@ impl GpuPlugin {
                             .temperature(nvml_wrapper::enum_wrappers::device::TemperatureSensor::Gpu)
                             .ok();
                         devices.push(GpuSnap {
-                            index: i as usize,
                             name,
                             vram_used_mb: memory.as_ref().map(|m| m.used / 1024 / 1024).unwrap_or(0),
                             vram_total_mb: memory.as_ref().map(|m| m.total / 1024 / 1024).unwrap_or(0),

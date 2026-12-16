@@ -525,7 +525,7 @@ fn run_warp(action: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-            .or_else(|e| {
+            .or_else(|_e| {
                 let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 if out.is_empty() {
                     Err(format!("warp-cli {action} failed"))
@@ -750,7 +750,7 @@ fn log_is_connected(text: &str) -> bool {
     let exiting = lower.rfind("exiting");
     let auth_failed = lower.rfind("auth_failed");
     let fatal = lower.rfind("fatal error");
-    let after = |index: usize| {
+    let _after = |index: usize| {
         index > exiting.unwrap_or(0)
             && index > auth_failed.unwrap_or(0)
             && index > fatal.unwrap_or(0)

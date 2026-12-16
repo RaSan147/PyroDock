@@ -584,5 +584,3 @@ fn format_conversion(amount: Decimal, source: &str, target: &str, rate: Decimal)
 fn format_converted_value(amount: Decimal, target: &str, rate: Decimal) -> String {
     format!("{} {}", format_amount(amount * rate), target)
 }
-
-use std::str::FromStr;

@@ -24,7 +24,6 @@ struct Snapshot {
 }
 
 struct SystemState {
-    available: bool,
     snapshot: Option<Snapshot>,
     history: VecDeque<(Instant, f32, f32, f64, f64)>,
 }
@@ -39,7 +38,6 @@ pub struct SystemPlugin {
 impl SystemPlugin {
     pub fn new() -> Self {
         let state = Arc::new(std::sync::Mutex::new(SystemState {
-            available: true,
             snapshot: None,
             history: VecDeque::with_capacity(widgets::HISTORY_LEN),
         }));

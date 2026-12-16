@@ -1,4 +1,4 @@
-use gpui::{FontWeight, Pixels, Rgba, px, rgb, rgba};
+use gpui::{FontWeight, Pixels, Rgba, px};
 
 pub mod color {
     use super::*;
@@ -30,7 +30,7 @@ pub mod color {
     pub const DANGER: Rgba = rgb_const(0xf8, 0x71, 0x71);
     pub const ACCENT: Rgba = rgb_const(0x60, 0xa5, 0xfa);
 
-    pub const ROOT_BG: Rgba = rgba_const(0x0e, 0x10, 0x12, 0xc2);
+    pub const ROOT_BG: Rgba = rgb_const(0x12, 0x14, 0x17);
     pub const ROOT_BORDER: Rgba = rgba_const(0xff, 0xff, 0xff, 0x17);
 
     pub const TILE_BG: Rgba = rgba_const(0xff, 0xff, 0xff, 0x09);

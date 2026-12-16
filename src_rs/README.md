@@ -14,11 +14,13 @@ cargo run --release
 
 The first build downloads the pinned GPUI revision and the Rust 1.100
 toolchain (see `rust-toolchain.toml`). Pass a config path as the first
-argument to use a file other than `config.json` in the working directory.
+argument to use a file other than `config.tmp.json` in the working directory.
 
 ## What is implemented
 
-- Frameless, always-on-top dock window with Mica backdrop, dark glass root,
+- Borderless, always-on-top popup dock window with an opaque rounded dark root
+  (OS frame, shadow and acrylic accent disabled; transparent DirectComposition
+  surface),
   drag grip, expand/collapse, blur-to-collapse, upward expansion when there is
   not enough room below, a footer resize grip, popup right-click menus, pill
   visibility toggles, and geometry/expanded-state persistence. While expanded,

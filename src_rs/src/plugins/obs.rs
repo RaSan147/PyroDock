@@ -29,7 +29,6 @@ struct ObsState {
 
 #[derive(Clone, Default)]
 struct AudioInputState {
-    name: String,
     muted: bool,
 }
 
@@ -853,7 +852,7 @@ async fn refresh_audio(client: &obws::Client, state: &Arc<Mutex<ObsState>>) {
             .muted(InputId::Name(&name))
             .await
             .ok()
-            .map(|muted| AudioInputState { name, muted }),
+            .map(|muted| AudioInputState { muted }),
         None => None,
     };
     let desktop = match desktop_name {
@@ -862,7 +861,7 @@ async fn refresh_audio(client: &obws::Client, state: &Arc<Mutex<ObsState>>) {
             .muted(InputId::Name(&name))
             .await
             .ok()
-            .map(|muted| AudioInputState { name, muted }),
+            .map(|muted| AudioInputState { muted }),
         None => None,
     };
     if let Ok(mut state) = state.lock() {

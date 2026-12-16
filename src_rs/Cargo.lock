@@ -4118,30 +4118,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pyrodock"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ddc-hi",
- "global-hotkey",
- "gpui",
- "gpui_platform",
- "nvml-wrapper",
- "obws",
- "raw-window-handle",
- "reqwest",
- "rust_decimal",
- "serde",
- "serde_json",
- "sysinfo 0.32.1",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows 0.62.2",
- "windows-registry",
-]
-
-[[package]]
 name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4204,6 +4180,30 @@ name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
+
+[[package]]
+name = "pyrodock"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ddc-hi",
+ "global-hotkey",
+ "gpui",
+ "gpui_platform",
+ "nvml-wrapper",
+ "obws",
+ "raw-window-handle",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sysinfo 0.32.1",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.62.2",
+ "windows-registry",
+]
 
 [[package]]
 name = "qoi"

@@ -27,7 +27,7 @@ impl Config {
         std::env::args()
             .nth(1)
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("config.json"))
+            .unwrap_or_else(|| PathBuf::from("config.tmp.json"))
     }
 
     pub fn path(&self) -> &Path {

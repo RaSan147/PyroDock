@@ -1,3 +1,8 @@
+// Release builds are a GUI binary: no console window is allocated when the
+// dock is launched from Explorer or the Startup shortcut. Debug builds keep
+// the console so `cargo run` still shows tracing output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod chrome;
 mod config;
 mod hotkeys;

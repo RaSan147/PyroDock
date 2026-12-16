@@ -1,30 +1,31 @@
 use gpui::{Bounds, Pixels, Window, WindowBackgroundAppearance};
 
 pub fn backdrop() -> WindowBackgroundAppearance {
-    WindowBackgroundAppearance::MicaBackdrop
+    WindowBackgroundAppearance::Transparent
 }
 
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use std::sync::mpsc::{self, Sender};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-        DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
-    use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateRoundRectRgn, ScreenToClient, SetWindowRgn,
-    };
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
-        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-        SW_HIDE, SetWindowPos, ShowWindow, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCHITTEST,
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTBOTTOM,
+        HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTTOP, HTTOPRIGHT,
+        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_HIDE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+        WM_NCHITTEST, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     struct RectCommand {
@@ -141,6 +142,30 @@ mod platform {
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
             let _ = SetWindowSubclass(hwnd, Some(subclass_proc), 0x5044, 0);
+            // Force a borderless popup: no non-client frame means no second, outer
+            // window layer / ring around the rounded dock root.
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let style = (style
+                & !(WS_THICKFRAME.0
+                    | WS_CAPTION.0
+                    | WS_SYSMENU.0
+                    | WS_MINIMIZEBOX.0
+                    | WS_MAXIMIZEBOX.0))
+                | WS_POPUP.0;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let ex_style =
+                (ex_style | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) & !WS_EX_APPWINDOW.0;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -155,6 +180,60 @@ mod platform {
                 &corner as *const _ as *const _,
                 size_of::<i32>() as u32,
             );
+            let nc_policy = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                &nc_policy as *const _ as *const _,
+                size_of_val(&nc_policy) as u32,
+            );
+            disable_accent(hwnd);
+        }
+    }
+
+    /// GPUI's `Transparent` window background enables acrylic on Windows. Turn the
+    /// accent off again so the only visible pixels are the rounded root itself.
+    fn disable_accent(hwnd: HWND) {
+        use windows::core::PCSTR;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        #[repr(C)]
+        struct AccentPolicy {
+            state: i32,
+            flags: i32,
+            gradient_color: u32,
+            animation_id: u32,
+        }
+        #[repr(C)]
+        struct CompositionData {
+            attribute: u32,
+            data: *mut core::ffi::c_void,
+            size: usize,
+        }
+        unsafe {
+            let Ok(user32) = GetModuleHandleA(PCSTR::from_raw(c"user32.dll".as_ptr() as *const u8))
+            else {
+                return;
+            };
+            let Some(proc) = GetProcAddress(
+                user32,
+                PCSTR::from_raw(c"SetWindowCompositionAttribute".as_ptr() as *const u8),
+            ) else {
+                return;
+            };
+            let func: unsafe extern "system" fn(HWND, *mut CompositionData) -> i32 =
+                core::mem::transmute(proc);
+            let mut policy = AccentPolicy {
+                state: 0,
+                flags: 2,
+                gradient_color: 0,
+                animation_id: 0,
+            };
+            let mut data = CompositionData {
+                attribute: 0x13,
+                data: &mut policy as *mut _ as *mut core::ffi::c_void,
+                size: core::mem::size_of::<AccentPolicy>(),
+            };
+            let _ = func(hwnd, &mut data);
         }
     }
 
@@ -219,29 +298,6 @@ mod platform {
         });
     }
 
-    /// Clip the window to the same rounded shape as the dock root, so backdrop
-    /// material cannot show through the square corners.
-    pub fn set_rounded_region(window: &Window, radius: f32) {
-        let Some(hwnd) = hwnd_of(window) else {
-            return;
-        };
-        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-        let scale = window.scale_factor();
-        let mut rect = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-            return;
-        }
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        if width <= 0 || height <= 0 {
-            return;
-        }
-        let diameter = (radius * scale * 2.0).round().max(0.0) as i32;
-        let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) };
-        unsafe {
-            let _ = SetWindowRgn(hwnd, Some(region), true);
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -287,11 +343,3 @@ pub fn hide_window(window: &Window) {
 
 #[cfg(not(windows))]
 pub fn hide_window(_window: &Window) {}
-
-#[cfg(windows)]
-pub fn set_rounded_region(window: &Window, radius: f32) {
-    platform::set_rounded_region(window, radius);
-}
-
-#[cfg(not(windows))]
-pub fn set_rounded_region(_window: &Window, _radius: f32) {}

@@ -7,5 +7,5 @@ from .app import App
 
 
 def run() -> int:
-    app = App(Path.home() / ".config" / "pyrodock" / "config.json")
+    app = App(Path.home() / ".config" / "pyrodock" / "config.tmp.json")
     return app.exec()

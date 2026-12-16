@@ -850,13 +850,6 @@ pub fn chart_panel<const N: usize>(
         .into_any_element()
 }
 
-pub fn small_label(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(font::SUBTITLE_SIZE)
-        .text_color(color::TEXT_SECONDARY)
-        .child(text.into())
-}
-
 pub fn slider(
     cx: &mut Context<DockView>,
     plugin_id: &'static str,

@@ -88,7 +88,6 @@ pub struct DockView {
     slider_drag: Option<SliderDrag>,
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
-    hotkey_queue: Arc<Mutex<Vec<i32>>>,
     /// Set while the expand/collapse geometry animation is running.
     animating: bool,
     /// Incremented whenever a new animation starts so stale animation tasks stop.
@@ -286,7 +285,6 @@ impl DockView {
             slider_drag: None,
             subscriptions: Vec::new(),
             pending_initial_expand: false,
-            hotkey_queue,
             animating: false,
             animation_generation: 0,
             last_scale_factor: 1.0,
@@ -296,7 +294,6 @@ impl DockView {
 
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         chrome::configure_window(window);
-        chrome::set_rounded_region(window, f32::from(radius::ROOT));
         self.dock_window = window.window_handle().downcast::<DockView>();
         chrome::set_resize_state(false, self.expanded_upward);
         self.last_scale_factor = window.scale_factor();
@@ -352,7 +349,6 @@ impl DockView {
         if self.animating {
             return;
         }
-        chrome::set_rounded_region(window, f32::from(radius::ROOT));
         let bounds = window.bounds();
         let scale = window.scale_factor();
         if (scale - self.last_scale_factor).abs() > 0.001 {
@@ -556,7 +552,6 @@ impl DockView {
                     }
                     if done {
                         chrome::set_window_rect(window, to);
-                        chrome::set_rounded_region(window, f32::from(radius::ROOT));
                         dock.animating = false;
                         dock.pending_height = Some(final_height);
                         dock.logical_width = f32::from(to.size.width);
@@ -565,7 +560,6 @@ impl DockView {
                         return false;
                     }
                     chrome::set_window_rect(window, frame);
-                    chrome::set_rounded_region(window, f32::from(radius::ROOT));
                     cx.notify();
                     true
                 });
