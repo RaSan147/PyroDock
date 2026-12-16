@@ -1,15 +1,16 @@
 # PyroDock
 
 PyroDock is a Windows desktop dock for monitoring and controlling system
-services. It has a Python/PySide6 implementation and a Rust/GPUI port in
-[`src_rs`](src_rs/README.md).
+services. It has a Python/PySide6 implementation in `src_py` and a Rust/GPUI port in
+[`src_rs`](src_rs/README.md). 
+- Linux, MacOS support, new plugins and feature/fix PR is welcome and requested.
 
 ## Features
 
 - GPU, CPU, memory, and network monitoring
 - Currency conversion
 - OBS recording, streaming, and audio controls
-- VPN profile discovery and control
+- VPN profile discovery and control (OVPN GUI, OVPN Community, Cloudflare Warp)
 - Display brightness and contrast controls
 - A floating dock with configurable plugin visibility and window geometry
 
@@ -59,8 +60,8 @@ magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Asse
 The implementations use separate configuration files by default in their
 working directories:
 
-- Python: `config.py.json` (normally the repository root)
-- Rust: `config.rs.json` (normally `src_rs`)
+- Python: `config.py.json` (startup root dir)
+- Rust: `config.rs.json` (startup root dir)
 
 Both apps read and write matching configuration keys. Each accepts a config
 path as its first command-line argument; otherwise it uses the default path
