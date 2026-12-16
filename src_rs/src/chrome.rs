@@ -21,7 +21,7 @@ mod platform {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
         ClientToScreen, CreateRoundRectRgn, InvalidateRect, ScreenToClient, SetWindowRgn,
@@ -307,7 +307,9 @@ mod platform {
                 &dark as *const _ as *const _,
                 size_of::<i32>() as u32,
             );
-            let corner = DWMWCP_ROUND;
+            // The window region already rounds the visible strip; DWM rounding would
+            // draw its shadow around the whole (mostly clipped) envelope.
+            let corner = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,

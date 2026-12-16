@@ -22,6 +22,7 @@ use crate::widgets::{self, icon_box};
 pub const COLLAPSED_HEIGHT: f32 = 50.0;
 const TILE_GAP: f32 = 5.0;
 const MIN_EXPANDED_HEIGHT: f32 = 130.0;
+const DEFAULT_EXPANDED_HEIGHT: f32 = 300.0;
 const MIN_WIDTH: f32 = 320.0;
 const DEFAULT_WIDTH: f32 = 440.0;
 const MAX_WIDTH: f32 = 680.0;
@@ -128,7 +129,7 @@ pub fn restore_geometry(
 
     let saved = config.get(&["window", "geometry"]).and_then(Value::as_array);
     let Some(saved) = saved.filter(|array| array.len() == 4) else {
-        return (default_bounds, 0.0, primary_id);
+        return (default_bounds, DEFAULT_EXPANDED_HEIGHT, primary_id);
     };
     let numbers: Vec<f32> = saved
         .iter()
@@ -338,10 +339,15 @@ impl DockView {
         })
         .detach();
 
-        let expanded_height_manual = config
-            .borrow()
-            .get_bool(&["window", "manual_height"])
-            .unwrap_or(false);
+        let saved_manual = config.borrow().get_bool(&["window", "manual_height"]);
+        let first_launch = saved_manual.is_none()
+            && config.borrow().get(&["window", "geometry"]).is_none();
+        if first_launch {
+            config
+                .borrow_mut()
+                .set(&["window", "manual_height"], Value::Bool(true));
+        }
+        let expanded_height_manual = saved_manual.unwrap_or(first_launch);
 
         Self {
             config,
@@ -364,7 +370,7 @@ impl DockView {
             animation_generation: 0,
             last_scale_factor: 1.0,
             logical_width: DEFAULT_WIDTH,
-            logical_height: COLLAPSED_HEIGHT,
+            logical_height: f32::from(initial_bounds.size.height),
             initial_bounds,
         }
     }
@@ -655,6 +661,7 @@ impl DockView {
         // Starting from the collapsed, resting mini dock, decide the side from where
         // the dock actually is on its current display (top of screen -> expand down).
         // While expanded/animating the direction stays sticky.
+        let previous_upward = self.expanded_upward;
         if !self.expanded && !self.animating {
             upward = space_above > space_below;
             self.expanded_upward = upward;
@@ -666,7 +673,8 @@ impl DockView {
         };
         let target = desired.min(space.max(COLLAPSED_HEIGHT));
         let current_height = f32::from(bounds.size.height);
-        if current_height + 0.5 < target {
+        let flipped = upward != previous_upward && current_height > COLLAPSED_HEIGHT + 0.5;
+        if flipped || current_height + 0.5 < target {
             let anchor = Bounds::new(
                 point(px(f32::from(bounds.origin.x)), px(y)),
                 size(px(width), px(COLLAPSED_HEIGHT)),
@@ -708,6 +716,12 @@ impl DockView {
         &self,
         window: &Window,
     ) -> Option<(chrome::WindowTarget, Bounds<Pixels>)> {
+        // Growing upward has to move the window's top edge, and Windows shows the
+        // stale buffer at the new origin for a frame. Keep the envelope while
+        // collapsed upward so the next expand only changes the clip region.
+        if !self.expanded && self.expanded_upward {
+            return None;
+        }
         let target = chrome::window_target(window)?;
         let bounds = window.bounds();
         let height = self.visual_height.max(COLLAPSED_HEIGHT);

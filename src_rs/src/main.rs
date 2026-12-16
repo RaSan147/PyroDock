@@ -77,7 +77,11 @@ fn main() {
 
             // Fixed window envelope: expand/collapse only animates a clipped content
             // layer inside it, so the native window never moves or resizes mid-animation.
-            let envelope = window::envelope_height(&all_plugins, expanded_height);
+            let envelope = if expanded_height > 0.0 {
+                expanded_height
+            } else {
+                window::envelope_height(&all_plugins, expanded_height)
+            };
             let displays = cx.displays();
             let area = display_id
                 .and_then(|wanted| displays.iter().find(|display| display.id() == wanted))
@@ -86,11 +90,12 @@ fn main() {
                 .unwrap_or_else(|| {
                     Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.)))
                 });
-            let (initial_upward, _) =
+            let (initial_upward, envelope_bounds) =
                 window::initial_window_layout(anchor, envelope, area);
-            // Open at the collapsed mini-dock size; the window is only grown while a
-            // transition is actually running, then shrunk back to the visible rect.
-            let bounds = anchor;
+            // Downward docks open at the mini size and grow from a fixed top edge.
+            // Upward docks open at the full envelope (clipped to the mini strip) so
+            // expanding never has to move the window's top edge.
+            let bounds = if initial_upward { envelope_bounds } else { anchor };
 
             cx.open_window(
                 WindowOptions {
