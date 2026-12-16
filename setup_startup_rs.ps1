@@ -25,15 +25,21 @@ if (-not (Test-Path -LiteralPath $exe)) {
 }
 
 $workdir = Join-Path $PSScriptRoot "src_rs"
+$appData = $env:APPDATA
+if (-not $appData) {
+    throw "Could not determine the current user's APPDATA directory."
+}
+$configPath = Join-Path $appData "PyroDock\config.rs.json"
 
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $exe
-$shortcut.Arguments = ""
+$shortcut.Arguments = "`"$configPath`""
 $shortcut.WorkingDirectory = $workdir
 $shortcut.Description = "Launch PyroDock at Windows sign-in"
 $shortcut.Save()
 
 Write-Host "PyroDock will launch at Windows sign-in."
 Write-Host "Target: $exe"
+Write-Host "Config: $configPath"
 Write-Host "Shortcut: $shortcutPath"

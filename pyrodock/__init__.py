@@ -6,6 +6,8 @@ from pathlib import Path
 from .app import App
 
 
-def run() -> int:
-    app = App(Path.home() / ".config" / "pyrodock" / "config.tmp.json")
+def run(config_path: Path | None = None) -> int:
+    if config_path is None:
+        config_path = Path("config.py.json")
+    app = App(config_path)
     return app.exec()

@@ -1,8 +1,8 @@
 # PyroDock (Rust/GPUI)
 
 This is the GPUI port of the Python PyroDock project. It lives in its own
-crate next to the Python sources so both implementations can share the same
-`config.json` while the port stabilizes.
+crate next to the Python sources. The Python and Rust implementations use
+separate config files so their saved settings do not conflict.
 
 ## Run
 
@@ -12,9 +12,11 @@ From `src_rs`:
 cargo run --release
 ```
 
-The first build downloads the pinned GPUI revision and the Rust 1.100
-toolchain (see `rust-toolchain.toml`). Pass a config path as the first
-argument to use a file other than `config.tmp.json` in the working directory.
+The first build downloads the pinned GPUI revision and the Rust 1.100.1
+toolchain (see `rust-toolchain.toml`). By default, Rust reads and saves
+`config.rs.json` in the working directory. Pass a config path as the first
+argument to use another file. The Windows startup script passes a config path
+under `%APPDATA%\PyroDock`.
 
 ## What is implemented
 

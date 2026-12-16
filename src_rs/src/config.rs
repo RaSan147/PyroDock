@@ -24,10 +24,10 @@ impl Config {
     }
 
     pub fn default_path() -> PathBuf {
-        std::env::args()
-            .nth(1)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("config.tmp.json"))
+        if let Some(path) = std::env::args_os().nth(1) {
+            return PathBuf::from(path);
+        }
+        PathBuf::from("config.rs.json")
     }
 
     pub fn path(&self) -> &Path {

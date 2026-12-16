@@ -24,6 +24,12 @@ if (-not (Test-Path -LiteralPath $mainScript)) {
     throw "Could not find main.py beside this script: $mainScript"
 }
 
+$appData = $env:APPDATA
+if (-not $appData) {
+    throw "Could not determine the current user's APPDATA directory."
+}
+$configPath = Join-Path $appData "PyroDock\config.py.json"
+
 $pythonwCandidates = @()
 if ($env:VIRTUAL_ENV) {
     $pythonwCandidates += Join-Path $env:VIRTUAL_ENV "Scripts\pythonw.exe"
@@ -53,10 +59,11 @@ if (-not $pythonw) {
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $pythonw
-$shortcut.Arguments = "`"$mainScript`""
+$shortcut.Arguments = "`"$mainScript`" `"$configPath`""
 $shortcut.WorkingDirectory = $PSScriptRoot
 $shortcut.Description = "Launch PyroDock at Windows sign-in"
 $shortcut.Save()
 
 Write-Host "PyroDock will launch at Windows sign-in."
+Write-Host "Config: $configPath"
 Write-Host "Shortcut: $shortcutPath"

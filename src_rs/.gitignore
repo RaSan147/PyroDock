@@ -1,6 +1,7 @@
 /target/
 /config.json
 /config.tmp.json
+/config.rs.json
 /test-config.json
 *.log
 *.png
