@@ -18,9 +18,7 @@ toolchain (see `rust-toolchain.toml`). By default, Rust reads and saves
 argument to use another file. The Windows startup script passes a config path
 under `%APPDATA%\PyroDock`.
 
-Windows release builds embed the icon in `../Assets/PyroDockLogo.ico`. The ICO
-is checked in alongside its PNG source, so building does not require
-ImageMagick. Regenerate it from the repository root when updating the logo:
+Windows release builds embed the icon in `../Assets/PyroDockLogo.ico`. Regenerate it from the repository root when updating the logo:
 
 ```powershell
 magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Assets\PyroDockLogo.ico
@@ -59,9 +57,6 @@ magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Asse
 
 ## Intentional differences from the Python app
 
-- Expand/collapse is geometry-animated (ease-out, ~140-240 ms) with the content
-  kept mounted during the transition so tiles and charts are clipped smoothly
-  instead of popping in or vanishing.
 - Currency selection uses a compact scrolling popup list; the amount is a
   focused text field rather than a Qt line edit. Missing selections do not
   render placeholder instructions.
@@ -71,7 +66,6 @@ magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Asse
   retries with the password from OBS's own `obs-websocket/config.json` and
   writes it back to the dock config.
   Only `ws://` URLs are supported (the `obws` dependency is built without TLS).
-- Display brightness/contrast use draggable sliders.
 - VPN profile selection cycles through the discovered OpenVPN profiles.
 - The display hotkeys use `RegisterHotKey` (one press per step), not the
   Python `pynput` key-down hold logic.

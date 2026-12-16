@@ -1,21 +1,27 @@
 # PyroDock
 
 PyroDock is a Windows desktop dock for monitoring and controlling system
-services. It has a Python/PySide6 implementation and a Rust/GPUI port in
-[`src_rs`](src_rs/README.md).
+services. It has a Python/PySide6 implementation in `src_py` and a Rust/GPUI port in
+[`src_rs`](src_rs/README.md). 
+- Linux, MacOS support, new plugins and feature/fix PR is welcome and requested.
 
 ## Features
 
 - GPU, CPU, memory, and network monitoring
 - Currency conversion
 - OBS recording, streaming, and audio controls
-- VPN profile discovery and control
+- VPN profile discovery and control (OVPN GUI, OVPN Community, Cloudflare Warp)
 - Display brightness and contrast controls
 - A floating dock with configurable plugin visibility and window geometry
 
 The Python implementation is the original app. The Rust implementation is an
 active port; see its [README](src_rs/README.md) for implemented features and
 differences.
+
+<img width="905" height="85" alt="image" src="https://github.com/user-attachments/assets/9f9d8406-3dbf-4c25-9c30-71b2de82f2ef" />
+<img width="623" height="621" alt="image" src="https://github.com/user-attachments/assets/6fc7d216-1d1e-4892-9d2b-78707f423b7a" />
+<img width="618" height="269" alt="image" src="https://github.com/user-attachments/assets/c5e1e522-8374-44da-976b-b717c6d6aa9e" />
+
 
 ## Run the Python app
 
@@ -46,8 +52,7 @@ To register the Rust app to start at sign-in, build it first and run
 `.\setup_startup_rs.ps1` from the repository root.
 
 The Windows Rust executable embeds the app icon from
-[`Assets/PyroDockLogo.png`](Assets/PyroDockLogo.png). Its checked-in `.ico`
-counterpart is used by the build, so CI does not need ImageMagick. To regenerate
+[`Assets/PyroDockLogo.png`](Assets/PyroDockLogo.png). To regenerate
 the `.ico` after changing the PNG, run this from the repository root:
 
 ```powershell
@@ -59,8 +64,8 @@ magick Assets\PyroDockLogo.png -define icon:auto-resize=256,128,64,48,32,16 Asse
 The implementations use separate configuration files by default in their
 working directories:
 
-- Python: `config.py.json` (normally the repository root)
-- Rust: `config.rs.json` (normally `src_rs`)
+- Python: `config.py.json` (startup root dir)
+- Rust: `config.rs.json` (startup root dir)
 
 Both apps read and write matching configuration keys. Each accepts a config
 path as its first command-line argument; otherwise it uses the default path
