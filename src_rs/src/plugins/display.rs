@@ -316,15 +316,29 @@ fn control_row(
 }
 
 fn displays() -> Vec<Display> {
-    Display::enumerate()
+    let all = Display::enumerate();
+    // ddc-hi enumerates the same physical monitors through both the Windows
+    // monitor-config API and NVAPI on NVIDIA systems.  Prefer WinAPI (the
+    // non-WMI backend) so two monitors don't show up four times.
+    if all
+        .iter()
+        .any(|display| display.info.backend == ddc_hi::Backend::WinApi)
+    {
+        all.into_iter()
+            .filter(|display| display.info.backend == ddc_hi::Backend::WinApi)
+            .collect()
+    } else {
+        all
+    }
 }
 
 fn discover(state: &Arc<Mutex<DisplayState>>) {
-    let monitors = displays();
+    let mut monitors = displays();
     let names: Vec<String> = monitors
-        .iter()
+        .iter_mut()
         .enumerate()
         .map(|(index, display)| {
+            let _ = display.update_capabilities();
             let model = display
                 .info
                 .model_name

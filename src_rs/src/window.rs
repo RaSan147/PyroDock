@@ -30,7 +30,7 @@ const TILE_BASE_HEIGHT: f32 = 54.0;
 
 #[derive(Clone)]
 enum MenuCommand {
-    Plugin(&'static str, &'static str),
+    Plugin(&'static str, String),
     TogglePill(&'static str),
     ToggleExpand,
     Quit,
@@ -77,6 +77,8 @@ pub struct DockView {
     expanded: bool,
     expanded_upward: bool,
     expanded_height: f32,
+    expanded_height_manual: bool,
+    pending_height: Option<f32>,
     active_plugin: Option<&'static str>,
     dock_window: Option<WindowHandle<DockView>>,
     menu_window_open: bool,
@@ -191,12 +193,19 @@ impl DockView {
         })
         .detach();
 
+        let expanded_height_manual = config
+            .borrow()
+            .get_bool(&["window", "manual_height"])
+            .unwrap_or(false);
+
         Self {
             config,
             plugins,
             expanded: false,
             expanded_upward: false,
             expanded_height,
+            expanded_height_manual,
+            pending_height: None,
             active_plugin: None,
             dock_window: None,
             menu_window_open: false,
@@ -211,7 +220,7 @@ impl DockView {
         chrome::configure_window(window);
         self.dock_window = window.window_handle().downcast::<DockView>();
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, _cx| {
-            this.remember_geometry(window);
+            this.on_window_bounds_changed(window);
         });
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && !this.menu_window_open {
@@ -254,6 +263,69 @@ impl DockView {
         }
         self.save_config();
         cx.notify();
+    }
+
+    fn on_window_bounds_changed(&mut self, window: &mut Window) {
+        let bounds = window.bounds();
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+
+        if let Some(expected) = self.pending_height {
+            if (height - expected).abs() <= 1.0 {
+                self.pending_height = None;
+            } else {
+                return;
+            }
+        }
+
+        if self.expanded {
+            if height < MIN_EXPANDED_HEIGHT - 0.5 {
+                let target_height = MIN_EXPANDED_HEIGHT;
+                let target_y = if self.expanded_upward {
+                    y + height - target_height
+                } else {
+                    y
+                };
+                self.pending_height = Some(target_height);
+                chrome::set_window_rect(
+                    window,
+                    Bounds::new(
+                        point(px(x), px(target_y)),
+                        size(px(width), px(target_height)),
+                    ),
+                );
+                return;
+            }
+            if (height - self.expanded_height).abs() > 0.5 {
+                self.expanded_height = height;
+                if !self.expanded_height_manual {
+                    self.expanded_height_manual = true;
+                    self.config.borrow_mut().set(
+                        &["window", "manual_height"],
+                        Value::Bool(true),
+                    );
+                }
+            }
+        } else if height > COLLAPSED_HEIGHT + 0.5 {
+            let target_y = if self.expanded_upward {
+                y + height - COLLAPSED_HEIGHT
+            } else {
+                y
+            };
+            self.pending_height = Some(COLLAPSED_HEIGHT);
+            chrome::set_window_rect(
+                window,
+                Bounds::new(
+                    point(px(x), px(target_y)),
+                    size(px(width), px(COLLAPSED_HEIGHT)),
+                ),
+            );
+            return;
+        }
+
+        self.remember_geometry(window);
     }
 
     fn remember_geometry(&mut self, window: &Window) {
@@ -345,7 +417,7 @@ impl DockView {
         let content = self.content_height_for(self.active_plugin);
         let desired = if self.active_plugin.is_some() {
             content.max(120.0)
-        } else if self.expanded_height > 0.0 {
+        } else if self.expanded_height_manual && self.expanded_height > 0.0 {
             self.expanded_height.max(MIN_EXPANDED_HEIGHT)
         } else {
             content.max(MIN_EXPANDED_HEIGHT)
@@ -369,6 +441,7 @@ impl DockView {
         self.expanded = true;
         self.expanded_upward = upward;
         self.expanded_height = target;
+        self.pending_height = Some(target);
         chrome::set_window_rect(
             window,
             Bounds::new(
@@ -395,6 +468,7 @@ impl DockView {
         };
         self.expanded = false;
         self.resize_drag = None;
+        self.pending_height = Some(COLLAPSED_HEIGHT);
         chrome::set_window_rect(
             window,
             Bounds::new(
@@ -505,6 +579,43 @@ impl DockView {
         self.open_menu_window(items, position, window, cx);
     }
 
+    pub fn open_plugin_dropdown(
+        &mut self,
+        plugin_id: &'static str,
+        key: &'static str,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries: Vec<MenuEntry> = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id() == plugin_id)
+            .map(|plugin| plugin.dropdown(key))
+            .unwrap_or_default();
+        if entries.is_empty() {
+            return;
+        }
+        let items = entries
+            .into_iter()
+            .map(|entry| {
+                if entry.separator {
+                    ContextMenuItem::separator()
+                } else {
+                    ContextMenuItem {
+                        label: entry.label,
+                        command: entry
+                            .action
+                            .map(|action| MenuCommand::Plugin(plugin_id, action)),
+                        separator: false,
+                        disabled: entry.disabled,
+                    }
+                }
+            })
+            .collect();
+        self.open_menu_window(items, position, window, cx);
+    }
+
     fn open_menu_window(
         &mut self,
         items: Vec<ContextMenuItem>,
@@ -519,7 +630,6 @@ impl DockView {
             return;
         };
         let width = 200.0_f32;
-        let height = menu_height(&items);
         let screen_position = window.bounds().origin + position;
         let area = window
             .display(cx)
@@ -528,6 +638,7 @@ impl DockView {
             .unwrap_or_else(|| {
                 Bounds::new(Point::default(), size(px(1280.), px(720.)))
             });
+        let height = menu_height(&items).min((f32::from(area.size.height) - 16.0).max(60.0));
         let min_x = f32::from(area.origin.x);
         let min_y = f32::from(area.origin.y);
         let max_x = (min_x + f32::from(area.size.width) - width).max(min_x);
@@ -572,7 +683,7 @@ impl DockView {
         match command {
             MenuCommand::Plugin(plugin_id, action) => {
                 if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
-                    plugin.perform(action, cx);
+                    plugin.perform(&action, cx);
                 }
                 self.save_config();
             }
@@ -1005,13 +1116,40 @@ impl DockView {
                     cx.notify();
                 }),
             );
+        let settings = div()
+            .id("dock-settings")
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::BTN)
+            .cursor_pointer()
+            .hover(|style| style.bg(color::BTN_BG_HOVER))
+            .active(|style| style.bg(color::BTN_BG_PRESS))
+            .child(
+                svg()
+                    .path(icon_path("settings"))
+                    .size(px(14.))
+                    .text_color(color::TEXT_SECONDARY),
+            )
+            .on_click(cx.listener(|this, _event, window, cx| {
+                cx.stop_propagation();
+                let height = f32::from(window.bounds().size.height);
+                this.open_toggles_menu(
+                    point(px(8.), px(height - 36.)),
+                    window,
+                    cx,
+                );
+            }));
+
         div()
             .h(px(FOOTER_HEIGHT))
             .flex()
-            .justify_end()
+            .justify_between()
             .items_center()
-            .pr(px(5.))
+            .px(px(5.))
             .pb(px(2.))
+            .child(settings)
             .child(grip)
             .into_any_element()
     }
@@ -1025,6 +1163,10 @@ impl DockView {
         let Some(drag) = self.resize_drag.as_ref() else {
             return;
         };
+        if !self.expanded {
+            self.resize_drag = None;
+            return;
+        }
         if !event.dragging() {
             return;
         }
@@ -1045,6 +1187,14 @@ impl DockView {
             )
         };
         self.expanded_height = new_h;
+        self.pending_height = Some(new_h);
+        if !self.expanded_height_manual {
+            self.expanded_height_manual = true;
+            self.config.borrow_mut().set(
+                &["window", "manual_height"],
+                Value::Bool(true),
+            );
+        }
         chrome::set_window_rect(
             window,
             Bounds::new(point(px(start_x), px(new_y)), size(px(new_w), px(new_h))),
@@ -1123,9 +1273,11 @@ impl Render for MenuView {
         }
 
         let mut panel = div()
+            .id("menu-scroll")
             .size_full()
             .flex()
             .flex_col()
+            .overflow_y_scroll()
             .p(px(4.))
             .rounded(radius::MENU)
             .bg(color::MENU_BG)

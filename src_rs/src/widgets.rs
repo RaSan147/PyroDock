@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Rgba, SharedString, div, px, svg};
+use gpui::{AnyElement, ClickEvent, Context, Div, Rgba, SharedString, div, px, svg};
 
 use crate::icons::icon_path;
 use crate::theme::{color, font, radius};
@@ -113,6 +113,43 @@ pub fn text_button(
         button = button.opacity(0.45);
     }
     button.into_any_element()
+}
+
+pub fn menu_button(
+    cx: &mut Context<DockView>,
+    plugin_id: &'static str,
+    key: &'static str,
+    label: impl Into<SharedString>,
+) -> AnyElement {
+    let label = label.into();
+    let element_id = SharedString::from(format!(
+        "menu-button-{plugin_id}-{key}-{}",
+        label.as_ref()
+    ));
+    div()
+        .id(element_id)
+        .h(px(24.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::BTN)
+        .bg(color::BTN_BG)
+        .border_1()
+        .border_color(color::ACTION_BORDER)
+        .text_size(px(11.))
+        .text_color(color::TEXT_PRIMARY)
+        .cursor_pointer()
+        .hover(|style| style.bg(color::BTN_BG_HOVER).border_color(color::BTN_BORDER_HOVER))
+        .active(|style| style.bg(color::BTN_BG_PRESS))
+        .child(label)
+        .on_click(cx.listener(
+            move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_plugin_dropdown(plugin_id, key, event.position(), window, cx);
+            },
+        ))
+        .into_any_element()
 }
 
 pub fn detail_text(text: impl Into<SharedString>, color: Rgba) -> AnyElement {

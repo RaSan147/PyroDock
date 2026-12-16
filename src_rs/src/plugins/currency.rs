@@ -212,12 +212,54 @@ impl Plugin for CurrencyPlugin {
                     .set_scoped("currency", key, Value::String(new_currency));
                 request_rate(Arc::clone(&self.state));
             }
+            _ if action.starts_with("select_from:") || action.starts_with("select_to:") => {
+                let source = action.starts_with("select_from:");
+                let code = action
+                    .split_once(':')
+                    .map(|(_, code)| code.to_uppercase())
+                    .unwrap_or_default();
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if source {
+                        state.from = code.clone();
+                    } else {
+                        state.to = code.clone();
+                    }
+                }
+                self.config.borrow_mut().set_scoped(
+                    "currency",
+                    if source { "from" } else { "to" },
+                    Value::String(code),
+                );
+                request_rate(Arc::clone(&self.state));
+            }
             _ => {}
         }
     }
 
     fn menu(&self) -> Vec<MenuEntry> {
         vec![MenuEntry::new("Refresh currencies and rate", "refresh")]
+    }
+
+    fn dropdown(&self, key: &str) -> Vec<MenuEntry> {
+        if key != "from" && key != "to" {
+            return Vec::new();
+        }
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        if state.currencies.is_empty() {
+            return Vec::new();
+        }
+        let mut entries = vec![MenuEntry::new(
+            "Select currency",
+            format!("select_{key}:"),
+        )];
+        entries.push(MenuEntry::separator());
+        entries.extend(state.currencies.iter().map(|(code, name)| {
+            MenuEntry::new(format!("{code} · {name}"), format!("select_{key}:{code}"))
+        }));
+        entries
     }
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
@@ -282,9 +324,9 @@ impl Plugin for CurrencyPlugin {
             .pt(gpui::px(2.))
             .child(amount_field)
             .child(widgets::detail_text("·", color::TEXT_MUTED))
-            .child(widgets::text_button(cx, "currency", "from_next", from, true))
+            .child(widgets::menu_button(cx, "currency", "from", from))
             .child(widgets::detail_text("→", color::TEXT_MUTED))
-            .child(widgets::text_button(cx, "currency", "to_next", to, true))
+            .child(widgets::menu_button(cx, "currency", "to", to))
             .into_any_element()
     }
 

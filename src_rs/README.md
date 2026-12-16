@@ -20,21 +20,31 @@ argument to use a file other than `config.json` in the working directory.
 
 - Frameless, always-on-top dock window with Mica backdrop, dark glass root,
   drag grip, expand/collapse, blur-to-collapse, upward expansion when there is
-  not enough room below, a resize grip, right-click menus, pill visibility
-  toggles, and geometry/expanded-state persistence.
+  not enough room below, a footer resize grip, popup right-click menus, pill
+  visibility toggles, and geometry/expanded-state persistence. Native edge
+  resizing is disabled so the collapsed dock cannot be resized into an empty
+  window.
+- The first expanded height follows the dock content, capped to the display
+  work area and scrolls when content is taller. Dragging the footer grip
+  remembers a manual height (`window.manual_height`).
+- A footer settings button opens the pill visibility menu as a popup; the
+  header pill bar right-click opens the same menu.
 - Plugins: GPU (NVML), System (CPU/RAM/network with sparklines), Currency
-  (Frankfurter rates, typed amount, clipboard copy), OBS (obws WebSocket
-  polling and controls), VPN (WARP/OpenVPN discovery and subprocess control,
-  public IP), and Display (DDC/CI brightness/contrast plus
+  (Frankfurter rates, typed amount, popup currency selector, clipboard copy),
+  OBS (obws WebSocket polling and controls), VPN (WARP/OpenVPN discovery and
+  subprocess control, public IP), and Display (DDC/CI brightness/contrast plus
   `Ctrl+Alt+F9/F10` global scaling).
+- Display enumeration uses the Windows monitor-config (WinAPI) DDC backend
+  only when available, avoiding duplicate WinAPI+NVAPI entries on NVIDIA
+  systems; there is no WMI/WMIC dependency.
 - Inline SVG icons are embedded in `src/icons.rs`; the Python QPainter icon
   code is not ported.
 
 ## Intentional differences from the Python app
 
 - v0 uses instant expand/collapse (no geometry animation).
-- Currency currencies cycle with buttons instead of a dropdown; the amount is
-  a focused text field rather than a Qt line edit.
+- Currency selection uses a popup list; the amount is a focused text field
+  rather than a Qt line edit.
 - OBS connection settings (`obs.host`, `obs.port`, `obs.password`) are read
   from `config.json`; there is no modal password dialog yet.
 - Display control uses `-`/`+` buttons instead of draggable sliders.

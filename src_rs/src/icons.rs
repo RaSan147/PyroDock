@@ -29,6 +29,7 @@ pub fn icon_path(name: &str) -> &'static str {
         m.insert("minus", "icons/minus.svg");
         m.insert("resize", "icons/resize.svg");
         m.insert("resize-up", "icons/resize-up.svg");
+        m.insert("settings", "icons/settings.svg");
         m
     });
     map.get(name).copied().unwrap_or("icons/dot.svg")
@@ -77,6 +78,7 @@ fn svg(path: &str) -> Option<String> {
         "minus" => icon!(r#"<path d="M5 12h14"/>"#),
         "resize" => icon!(r#"<path d="M20 20h-8M20 20v-8M20 16h-4M16 20v-4"/>"#),
         "resize-up" => icon!(r#"<path d="M20 4h-8M20 4v8M20 8h-4M16 4v4"/>"#),
+        "settings" => icon!(r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.6 2.6-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21h-3.6v-.3a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1L4.9 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3.5v-3.6h.3a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1 2.6-2.6.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.5V3.5h3.6v.3a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1 2.6 2.6-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1h.3v3.6h-.3a1.7 1.7 0 0 0-1.5 1z"/>"#),
         _ => None,
     }
 }

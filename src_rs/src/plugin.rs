@@ -74,16 +74,16 @@ impl ActionSpec {
 #[derive(Clone, Debug)]
 pub struct MenuEntry {
     pub label: String,
-    pub action: Option<&'static str>,
+    pub action: Option<String>,
     pub separator: bool,
     pub disabled: bool,
 }
 
 impl MenuEntry {
-    pub fn new(label: impl Into<String>, action: &'static str) -> Self {
+    pub fn new(label: impl Into<String>, action: impl Into<String>) -> Self {
         Self {
             label: label.into(),
-            action: Some(action),
+            action: Some(action.into()),
             separator: false,
             disabled: false,
         }
@@ -125,6 +125,9 @@ pub trait Plugin {
     fn primary(&mut self, _cx: &mut Context<DockView>) {}
     fn perform(&mut self, _action: &str, _cx: &mut Context<DockView>) {}
     fn menu(&self) -> Vec<MenuEntry> {
+        Vec::new()
+    }
+    fn dropdown(&self, _key: &str) -> Vec<MenuEntry> {
         Vec::new()
     }
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement;
