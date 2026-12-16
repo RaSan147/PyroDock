@@ -1,6 +1,7 @@
 pub mod currency;
 pub mod display;
 pub mod gpu;
+mod gpu_adapters;
 pub mod obs;
 pub mod system;
 pub mod vpn;

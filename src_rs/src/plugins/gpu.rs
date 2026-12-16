@@ -6,7 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context};
-use sysinfo::Gpus;
+
+use super::gpu_adapters::Adapters;
 
 use crate::config::Config;
 use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status, rjust_figure};
@@ -81,8 +82,8 @@ impl GpuPlugin {
             .name("gpu-monitor".into())
             .spawn(move || {
                 let nvml = nvml_wrapper::Nvml::init().ok();
-                let mut gpus = Gpus::new().ok();
-                if nvml.is_none() && gpus.is_none() {
+                let mut adapters = Adapters::new();
+                if nvml.is_none() && adapters.is_none() {
                     if let Ok(mut state) = thread_state.lock() {
                         state.available = false;
                     }
@@ -102,29 +103,19 @@ impl GpuPlugin {
                         break;
                     }
                     let mut devices = Vec::new();
-                    if let Some(gpus) = gpus.as_mut() {
-                        gpus.refresh(true);
+                    if let Some(adapters) = adapters.as_mut() {
                         let nvml_devices =
                             nvml.as_ref().map(read_nvml_snapshots).unwrap_or_default();
-                        for (i, gpu) in gpus.iter().enumerate() {
-                            let name = gpu
-                                .model()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| format!("GPU {i}"));
-                            let vendor = gpu.vendor().unwrap_or_default();
-                            let temperature_c = if vendor.to_ascii_lowercase().contains("nvidia") {
-                                nvml_devices
-                                    .iter()
-                                    .find(|device| names_match(&name, &device.name))
-                                    .and_then(|device| device.temperature_c)
-                            } else {
-                                None
-                            };
+                        for adapter in adapters.sample() {
+                            let temperature_c = nvml_devices
+                                .iter()
+                                .find(|device| names_match(&adapter.name, &device.name))
+                                .and_then(|device| device.temperature_c);
                             devices.push(GpuSnap {
-                                name,
-                                vram_used_mb: gpu.used_memory().unwrap_or(0) / 1024 / 1024,
-                                vram_total_mb: gpu.total_memory().unwrap_or(0) / 1024 / 1024,
-                                gpu_percent: gpu.usage().unwrap_or(0.0).clamp(0.0, 100.0) as u32,
+                                name: adapter.name,
+                                vram_used_mb: adapter.vram_used / 1024 / 1024,
+                                vram_total_mb: adapter.vram_total / 1024 / 1024,
+                                gpu_percent: adapter.usage_percent.round() as u32,
                                 temperature_c,
                             });
                         }
