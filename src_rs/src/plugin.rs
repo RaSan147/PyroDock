@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, Rgba};
+use gpui::{AnyElement, Context, KeyDownEvent, Rgba};
 use crate::theme::color;
 use crate::window::DockView;
 
@@ -133,9 +133,6 @@ pub trait Plugin {
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement;
     fn detail_height(&self) -> f32 {
         0.0
-    }
-    fn input_focus(&self) -> Option<FocusHandle> {
-        None
     }
     fn text_input(&mut self, _event: &KeyDownEvent, _cx: &mut Context<DockView>) {}
     fn tick(&mut self, _cx: &mut Context<DockView>) {}

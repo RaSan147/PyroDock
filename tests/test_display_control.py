@@ -5,14 +5,14 @@ from unittest.mock import call, patch
 
 from PySide6.QtCore import QEvent, QObject
 
-from powerdock.plugins.display.plugin import (
+from pyrodock.plugins.display.plugin import (
     ALT_VKS,
     CTRL_VKS,
     HOTKEY_VKS,
     DisplayPlugin,
     DisplayRequest,
 )
-from powerdock.plugins.display.control import (
+from pyrodock.plugins.display.control import (
     _parse_edid_monitor_name,
     monitor_names,
     scale_monitors,
@@ -81,7 +81,7 @@ class DisplayControlTests(unittest.TestCase):
 
         with (
             patch(
-                "powerdock.plugins.display.plugin.time.monotonic",
+                "pyrodock.plugins.display.plugin.time.monotonic",
                 side_effect=(1.0, 1.06, 1.09),
             ),
             patch.object(DisplayPlugin, "_queue_action") as queue_action,
@@ -189,7 +189,7 @@ class DisplayControlTests(unittest.TestCase):
         ]
 
         with patch(
-            "powerdock.plugins.display.control._windows_edid_model_names",
+            "pyrodock.plugins.display.control._windows_edid_model_names",
             return_value=[None, None],
         ):
             self.assertEqual(
@@ -204,7 +204,7 @@ class DisplayControlTests(unittest.TestCase):
         ]
 
         with patch(
-            "powerdock.plugins.display.control._windows_edid_model_names",
+            "pyrodock.plugins.display.control._windows_edid_model_names",
             return_value=[None, None],
         ):
             self.assertEqual(
@@ -223,7 +223,7 @@ class DisplayControlTests(unittest.TestCase):
         ]
 
         with patch(
-            "powerdock.plugins.display.control._windows_edid_model_names",
+            "pyrodock.plugins.display.control._windows_edid_model_names",
             return_value=[None],
         ):
             self.assertEqual(monitor_names(monitors), ["AOC 24G2 · 1"])
@@ -239,7 +239,7 @@ class DisplayControlTests(unittest.TestCase):
         ]
 
         with patch(
-            "powerdock.plugins.display.control._windows_edid_model_names",
+            "pyrodock.plugins.display.control._windows_edid_model_names",
             return_value=["M27Q2"],
         ):
             self.assertEqual(monitor_names(monitors), ["GIGABYTE M27Q2 · 1"])

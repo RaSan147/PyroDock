@@ -1,6 +1,6 @@
 import unittest
 
-from powerdock.plugins.obs.controller import ObsController
+from pyrodock.plugins.obs.controller import ObsController
 
 
 class ObsControllerTests(unittest.TestCase):

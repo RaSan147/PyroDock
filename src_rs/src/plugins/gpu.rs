@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::prelude::*;
 use gpui::{AnyElement, Context};
 
 use crate::config::Config;
@@ -167,22 +166,36 @@ impl GpuPlugin {
         None
     }
 
-    fn merged(&self) -> Option<Merged> {
+    fn displayed(&self) -> Option<Merged> {
         let state = self.state.lock().ok()?;
         if state.devices.is_empty() {
             return None;
         }
-        let count = state.devices.len() as u64;
-        let vram_used_mb = state.devices.iter().map(|d| d.vram_used_mb).sum();
-        let vram_total_mb = state.devices.iter().map(|d| d.vram_total_mb).sum();
-        let gpu_percent = state.devices.iter().map(|d| d.gpu_percent).sum::<u32>() / count as u32;
-        let temperature_c = state.devices.iter().filter_map(|d| d.temperature_c).max();
-        Some(Merged {
-            vram_used_mb,
-            vram_total_mb,
-            gpu_percent,
-            temperature_c,
-        })
+        match state.mode {
+            GpuMode::Merged => {
+                let count = state.devices.len() as u64;
+                let vram_used_mb = state.devices.iter().map(|d| d.vram_used_mb).sum();
+                let vram_total_mb = state.devices.iter().map(|d| d.vram_total_mb).sum();
+                let gpu_percent =
+                    state.devices.iter().map(|d| d.gpu_percent).sum::<u32>() / count as u32;
+                let temperature_c = state.devices.iter().filter_map(|d| d.temperature_c).max();
+                Some(Merged {
+                    vram_used_mb,
+                    vram_total_mb,
+                    gpu_percent,
+                    temperature_c,
+                })
+            }
+            GpuMode::Single(index) => {
+                let device = state.devices.get(index).or_else(|| state.devices.first())?;
+                Some(Merged {
+                    vram_used_mb: device.vram_used_mb,
+                    vram_total_mb: device.vram_total_mb,
+                    gpu_percent: device.gpu_percent,
+                    temperature_c: device.temperature_c,
+                })
+            }
+        }
     }
 }
 
@@ -242,7 +255,7 @@ impl Plugin for GpuPlugin {
     }
 
     fn header(&self) -> Header {
-        let Some(merged) = self.merged() else {
+        let Some(merged) = self.displayed() else {
             let available = self.state.lock().map(|s| s.available).unwrap_or(false);
             return Header {
                 label: if available { "GPU -".into() } else { "No NVIDIA GPU".into() },
@@ -262,7 +275,7 @@ impl Plugin for GpuPlugin {
     }
 
     fn gpu_temperature(&self) -> Option<String> {
-        self.merged()
+        self.displayed()
             .and_then(|m| m.temperature_c)
             .map(|t| format!("GPU {t}°C"))
     }
@@ -359,25 +372,15 @@ impl Plugin for GpuPlugin {
             .unwrap_or_default();
         let gpu_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.1)).collect();
         let vram_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.2)).collect();
-        gpui::div()
-            .flex()
-            .flex_col()
-            .gap(gpui::px(2.))
-            .child(
-                gpui::div()
-                    .flex()
-                    .gap(gpui::px(12.))
-                    .child(label("GPU", color::ACCENT))
-                    .child(label("VRAM", color::WARNING)),
-            )
-            .child(widgets::chart(
-                vec![
-                    widgets::ChartSeries::new(gpu_samples, color::ACCENT),
-                    widgets::ChartSeries::new(vram_samples, color::WARNING),
-                ],
-                52.0,
-            ))
-            .into_any_element()
+        widgets::chart_panel(
+            [("GPU", color::ACCENT), ("VRAM", color::WARNING)],
+            "0–100%",
+            vec![
+                widgets::ChartSeries::new(gpu_samples, color::ACCENT),
+                widgets::ChartSeries::new(vram_samples, color::WARNING),
+            ],
+            52.0,
+        )
     }
 
     fn detail_height(&self) -> f32 {
@@ -400,12 +403,4 @@ fn threshold_status(percent: f32) -> Status {
     } else {
         Status::Danger
     }
-}
-
-fn label(name: &'static str, tint: gpui::Rgba) -> AnyElement {
-    gpui::div()
-        .text_size(gpui::px(9.))
-        .text_color(tint)
-        .child(name)
-        .into_any_element()
 }

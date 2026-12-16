@@ -6,15 +6,15 @@ param(
 $ErrorActionPreference = "Stop"
 
 $startupFolder = [Environment]::GetFolderPath("Startup")
-$shortcutPath = Join-Path $startupFolder "FloatingDock.lnk"
+$shortcutPath = Join-Path $startupFolder "PyroDock.lnk"
 
 if ($Remove) {
     if (Test-Path -LiteralPath $shortcutPath) {
         Remove-Item -LiteralPath $shortcutPath
-        Write-Host "Removed FloatingDock from Windows startup."
+        Write-Host "Removed PyroDock from Windows startup."
     }
     else {
-        Write-Host "FloatingDock is not registered in Windows startup."
+        Write-Host "PyroDock is not registered in Windows startup."
     }
     exit 0
 }
@@ -55,8 +55,8 @@ $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $pythonw
 $shortcut.Arguments = "`"$mainScript`""
 $shortcut.WorkingDirectory = $PSScriptRoot
-$shortcut.Description = "Launch FloatingDock at Windows sign-in"
+$shortcut.Description = "Launch PyroDock at Windows sign-in"
 $shortcut.Save()
 
-Write-Host "FloatingDock will launch at Windows sign-in."
+Write-Host "PyroDock will launch at Windows sign-in."
 Write-Host "Shortcut: $shortcutPath"

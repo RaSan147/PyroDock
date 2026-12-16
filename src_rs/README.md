@@ -1,6 +1,6 @@
-# PowerDock (Rust/GPUI)
+# PyroDock (Rust/GPUI)
 
-This is the GPUI port of the Python FloatingDock project. It lives in its own
+This is the GPUI port of the Python PyroDock project. It lives in its own
 crate next to the Python sources so both implementations can share the same
 `config.json` while the port stabilizes.
 
@@ -34,7 +34,8 @@ argument to use a file other than `config.json` in the working directory.
   a one-sample delay while the dock is open.
 - Plugins: GPU (NVML), System (CPU/RAM/network with sparklines), Currency
   (Frankfurter rates, typed amount, popup currency selector, clipboard copy),
-  OBS (obws WebSocket polling and controls), VPN (WARP/OpenVPN discovery and
+  OBS (obws WebSocket polling, record/stream/pause, mic/desktop mute, open
+  recordings folder), VPN (WARP/OpenVPN discovery and
   subprocess control, public IP), and Display (DDC/CI brightness/contrast plus
   `Ctrl+Alt+F9/F10` global scaling).
 - Display enumeration uses the Windows monitor-config (WinAPI) DDC backend

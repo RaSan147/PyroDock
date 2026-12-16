@@ -286,10 +286,6 @@ impl Plugin for CurrencyPlugin {
         34.0
     }
 
-    fn input_focus(&self) -> Option<FocusHandle> {
-        Some(self.amount.focus_handle())
-    }
-
     fn text_input(&mut self, event: &KeyDownEvent, cx: &mut Context<DockView>) {
         let outcome = self.amount.handle_key(event, cx);
         if outcome.cancelled {

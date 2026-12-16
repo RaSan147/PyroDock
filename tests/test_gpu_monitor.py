@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from powerdock.plugins.gpu.monitor import GpuMonitor
+from pyrodock.plugins.gpu.monitor import GpuMonitor
 
 
 class GpuMonitorTests(unittest.TestCase):

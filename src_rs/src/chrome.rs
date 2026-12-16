@@ -17,12 +17,14 @@ mod platform {
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         DwmSetWindowAttribute,
     };
-    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, CreateRoundRectRgn, ScreenToClient, SetWindowRgn,
+    };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
         HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-        SetWindowPos, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCHITTEST,
+        SW_HIDE, SetWindowPos, ShowWindow, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCHITTEST,
     };
 
     struct RectCommand {
@@ -201,6 +203,45 @@ mod platform {
         };
         let _ = resize_sender().send(command);
     }
+
+    /// Hide a window without destroying it yet. Used before removing popup menus so
+    /// Windows can finish delivering the pending mouse-leave/hover callback while GPUI
+    /// still knows about the window.
+    pub fn hide_window(window: &Window) {
+        let Some(hwnd) = hwnd_of(window) else {
+            return;
+        };
+        // ShowWindow triggers WM_MOUSELEAVE synchronously. Doing that from inside an
+        // input dispatch re-enters GPUI while the App is already mutably borrowed, so
+        // hide from a helper thread and let the message arrive after dispatch returns.
+        std::thread::spawn(move || unsafe {
+            let _ = ShowWindow(HWND(hwnd as *mut core::ffi::c_void), SW_HIDE);
+        });
+    }
+
+    /// Clip the window to the same rounded shape as the dock root, so backdrop
+    /// material cannot show through the square corners.
+    pub fn set_rounded_region(window: &Window, radius: f32) {
+        let Some(hwnd) = hwnd_of(window) else {
+            return;
+        };
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let scale = window.scale_factor();
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let diameter = (radius * scale * 2.0).round().max(0.0) as i32;
+        let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) };
+        unsafe {
+            let _ = SetWindowRgn(hwnd, Some(region), true);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -238,3 +279,19 @@ pub fn set_window_rect(window: &mut Window, bounds: Bounds<Pixels>) {
 pub fn set_window_rect(window: &mut Window, bounds: Bounds<Pixels>) {
     window.resize(bounds.size);
 }
+
+#[cfg(windows)]
+pub fn hide_window(window: &Window) {
+    platform::hide_window(window);
+}
+
+#[cfg(not(windows))]
+pub fn hide_window(_window: &Window) {}
+
+#[cfg(windows)]
+pub fn set_rounded_region(window: &Window, radius: f32) {
+    platform::set_rounded_region(window, radius);
+}
+
+#[cfg(not(windows))]
+pub fn set_rounded_region(_window: &Window, _radius: f32) {}

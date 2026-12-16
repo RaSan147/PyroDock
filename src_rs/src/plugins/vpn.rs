@@ -839,7 +839,7 @@ fn fetch_public_ip() -> (String, String) {
     {
         Ok(client) => match client
             .get("https://api64.ipify.org?format=json")
-            .header("User-Agent", "FloatingDock/0.1")
+            .header("User-Agent", "PyroDock/0.1")
             .send()
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json::<Value>())

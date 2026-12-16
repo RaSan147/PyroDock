@@ -48,9 +48,10 @@ fn main() {
     application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            let fonts = vec![Cow::Borrowed(
-                &include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf")[..],
-            )];
+            let fonts = vec![
+                Cow::Borrowed(&include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf")[..]),
+                Cow::Borrowed(&include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf")[..]),
+            ];
             if let Err(error) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!(%error, "failed to load embedded IBM Plex Sans");
             }
@@ -82,7 +83,7 @@ fn main() {
                     is_resizable: true,
                     is_minimizable: false,
                     window_background: chrome::backdrop(),
-                    app_id: Some("powerdock".into()),
+                    app_id: Some("pyrodock".into()),
                     window_min_size: Some(gpui::size(gpui::px(320.), gpui::px(50.))),
                     display_id,
                     ..Default::default()

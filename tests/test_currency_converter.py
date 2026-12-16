@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from powerdock.plugins.currency.converter import (
+from pyrodock.plugins.currency.converter import (
     format_conversion,
     format_converted_value,
     parse_currencies,

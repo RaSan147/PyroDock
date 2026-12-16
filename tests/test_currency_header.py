@@ -2,7 +2,7 @@ import unittest
 from decimal import Decimal
 from types import SimpleNamespace
 
-from powerdock.plugins.currency.plugin import CurrencyPlugin
+from pyrodock.plugins.currency.plugin import CurrencyPlugin
 
 
 class CurrencyHeaderTests(unittest.TestCase):

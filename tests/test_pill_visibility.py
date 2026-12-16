@@ -7,9 +7,9 @@ from PySide6.QtCore import QPoint
 from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import QApplication
 
-from powerdock.config import Config
-from powerdock.ui.window import DockWindow
-from powerdock.ui.widgets import Header
+from pyrodock.config import Config
+from pyrodock.ui.window import DockWindow
+from pyrodock.ui.widgets import Header
 
 _APP = QApplication.instance() or QApplication([])
 

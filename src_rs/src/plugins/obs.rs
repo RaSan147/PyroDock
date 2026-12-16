@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent};
+use obws::requests::inputs::InputId;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -22,6 +23,14 @@ struct ObsState {
     streaming: bool,
     scene: String,
     error: String,
+    mic: Option<AudioInputState>,
+    desktop: Option<AudioInputState>,
+}
+
+#[derive(Clone, Default)]
+struct AudioInputState {
+    name: String,
+    muted: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -31,6 +40,9 @@ enum ObsCommand {
     ToggleRecord,
     TogglePause,
     ToggleStream,
+    ToggleMic,
+    ToggleDesktop,
+    OpenFolder,
 }
 
 #[derive(Clone)]
@@ -122,11 +134,38 @@ impl ObsPlugin {
                             }
                         }
                         let Some(c) = client.as_ref() else { continue; };
+                        match command {
+                            ObsCommand::OpenFolder => {
+                                match open_record_folder(c).await {
+                                    Ok(message) => set_notice(&worker_notice, message),
+                                    Err(error) => {
+                                        set_notice(&worker_notice, format!("Open folder failed: {error}"));
+                                    }
+                                }
+                                continue;
+                            }
+                            ObsCommand::ToggleMic | ObsCommand::ToggleDesktop => {
+                                let desktop = matches!(command, ObsCommand::ToggleDesktop);
+                                match toggle_audio(c, desktop).await {
+                                    Ok(message) => set_notice(&worker_notice, message),
+                                    Err(error) => {
+                                        set_notice(&worker_notice, format!("Audio toggle failed: {error}"));
+                                    }
+                                }
+                                refresh(&mut client, &worker_settings, &worker_auto_key, &worker_state).await;
+                                continue;
+                            }
+                            _ => {}
+                        }
                         let (label, result) = match command {
                             ObsCommand::ToggleRecord => ("Record", toggle_record(c).await),
                             ObsCommand::TogglePause => ("Record pause", toggle_pause(c).await),
                             ObsCommand::ToggleStream => ("Stream", toggle_stream(c).await),
-                            ObsCommand::Poll | ObsCommand::Connect => unreachable!(),
+                            ObsCommand::Poll
+                            | ObsCommand::Connect
+                            | ObsCommand::ToggleMic
+                            | ObsCommand::ToggleDesktop
+                            | ObsCommand::OpenFolder => unreachable!(),
                         };
                         match result {
                             Ok(()) => set_notice(&worker_notice, format!("{label} command sent")),
@@ -340,6 +379,15 @@ impl Plugin for ObsPlugin {
             "toggle_stream" => {
                 let _ = self.tx.send(ObsCommand::ToggleStream);
             }
+            "toggle_mic" => {
+                let _ = self.tx.send(ObsCommand::ToggleMic);
+            }
+            "toggle_desktop" => {
+                let _ = self.tx.send(ObsCommand::ToggleDesktop);
+            }
+            "open_folder" => {
+                let _ = self.tx.send(ObsCommand::OpenFolder);
+            }
             "reconnect" => {
                 let _ = self.tx.send(ObsCommand::Poll);
             }
@@ -352,13 +400,6 @@ impl Plugin for ObsPlugin {
             }
             _ => {}
         }
-    }
-
-    fn input_focus(&self) -> Option<FocusHandle> {
-        Some(match self.active_field {
-            ObsField::Url => self.url_input.focus_handle(),
-            ObsField::Key => self.key_input.focus_handle(),
-        })
     }
 
     fn text_input(&mut self, event: &KeyDownEvent, cx: &mut Context<DockView>) {
@@ -408,6 +449,9 @@ impl Plugin for ObsPlugin {
             items.push(MenuEntry::new("Launch OBS", "launch"));
         }
         items.push(MenuEntry::new("Reconnect", "reconnect"));
+        items.push(MenuEntry::new("Mute/Unmute microphone", "toggle_mic"));
+        items.push(MenuEntry::new("Mute/Unmute desktop audio", "toggle_desktop"));
+        items.push(MenuEntry::new("Open recordings folder", "open_folder"));
         items
     }
 
@@ -419,6 +463,14 @@ impl Plugin for ObsPlugin {
             "Stop Stream"
         } else {
             "Start Stream"
+        };
+        let mic_label = match &state.mic {
+            Some(mic) if mic.muted => "Unmute Mic",
+            _ => "Mute Mic",
+        };
+        let desktop_label = match &state.desktop {
+            Some(desktop) if desktop.muted => "Unmute Desktop",
+            _ => "Mute Desktop",
         };
         let url_field = widgets::text_field(cx, "obs", "edit_url", "obs-url", &self.url_input)
             .flex_1()
@@ -459,6 +511,32 @@ impl Plugin for ObsPlugin {
             .child(
                 gpui::div()
                     .flex()
+                    .gap(gpui::px(6.))
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "toggle_mic",
+                        mic_label,
+                        state.connected && state.mic.is_some(),
+                    ))
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "toggle_desktop",
+                        desktop_label,
+                        state.connected && state.desktop.is_some(),
+                    ))
+                    .child(widgets::text_button(
+                        cx,
+                        "obs",
+                        "open_folder",
+                        "Folder",
+                        state.connected,
+                    )),
+            )
+            .child(
+                gpui::div()
+                    .flex()
                     .items_center()
                     .gap(gpui::px(4.))
                     .child(url_field)
@@ -475,7 +553,7 @@ impl Plugin for ObsPlugin {
     }
 
     fn detail_height(&self) -> f32 {
-        66.0
+        94.0
     }
 }
 
@@ -501,6 +579,10 @@ fn publish(
         state.streaming = connected && streaming;
         state.scene = scene.to_string();
         state.error = error.to_string();
+        if !connected {
+            state.mic = None;
+            state.desktop = None;
+        }
     }
 }
 
@@ -712,6 +794,7 @@ async fn refresh(
                 &scene.id.name,
                 "",
             );
+            refresh_audio(c, state).await;
         }
         (record, stream, scene) => {
             let error = record
@@ -724,6 +807,113 @@ async fn refresh(
             tracing::warn!(%error, "OBS WebSocket request failed");
             publish(state, false, false, false, false, "", &error);
         }
+    }
+}
+
+async fn audio_input_names(
+    client: &obws::Client,
+) -> Result<(Option<String>, Option<String>), String> {
+    let specials = client
+        .inputs()
+        .specials()
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut mic = specials
+        .mic1
+        .or(specials.mic2)
+        .or(specials.mic3)
+        .or(specials.mic4);
+    let mut desktop = specials.desktop1.or(specials.desktop2);
+    if mic.is_none() || desktop.is_none() {
+        if let Ok(inputs) = client.inputs().list(None).await {
+            for input in inputs {
+                let kind = input.unversioned_kind.to_lowercase();
+                let name = input.id.name.clone();
+                if name.is_empty() {
+                    continue;
+                }
+                if mic.is_none() && kind.contains("input_capture") {
+                    mic = Some(name);
+                } else if desktop.is_none() && kind.contains("output_capture") {
+                    desktop = Some(name);
+                }
+            }
+        }
+    }
+    Ok((mic, desktop))
+}
+
+async fn refresh_audio(client: &obws::Client, state: &Arc<Mutex<ObsState>>) {
+    let Ok((mic_name, desktop_name)) = audio_input_names(client).await else {
+        return;
+    };
+    let mic = match mic_name {
+        Some(name) => client
+            .inputs()
+            .muted(InputId::Name(&name))
+            .await
+            .ok()
+            .map(|muted| AudioInputState { name, muted }),
+        None => None,
+    };
+    let desktop = match desktop_name {
+        Some(name) => client
+            .inputs()
+            .muted(InputId::Name(&name))
+            .await
+            .ok()
+            .map(|muted| AudioInputState { name, muted }),
+        None => None,
+    };
+    if let Ok(mut state) = state.lock() {
+        state.mic = mic;
+        state.desktop = desktop;
+    }
+}
+
+async fn toggle_audio(client: &obws::Client, desktop: bool) -> Result<String, String> {
+    let (mic, desktop_name) = audio_input_names(client).await?;
+    let name = if desktop { desktop_name } else { mic };
+    let name = name.ok_or_else(|| {
+        if desktop {
+            "no desktop audio input".to_string()
+        } else {
+            "no microphone input".to_string()
+        }
+    })?;
+    let muted = client
+        .inputs()
+        .toggle_mute(InputId::Name(&name))
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "{} {}",
+        if desktop { "Desktop audio" } else { "Microphone" },
+        if muted { "muted" } else { "unmuted" }
+    ))
+}
+
+async fn open_record_folder(client: &obws::Client) -> Result<String, String> {
+    let directory = client
+        .config()
+        .record_directory()
+        .await
+        .map_err(|error| error.to_string())?;
+    if directory.trim().is_empty() {
+        return Err("recording folder is empty".to_string());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&directory)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        Ok(format!("Opened {directory}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = directory;
+        Err("opening folders is only supported on Windows".to_string())
     }
 }
 

@@ -50,7 +50,7 @@ class DockWindow(QWidget):
         self._expanded_upward = False
         self._expanded_height = 0
 
-        self.setWindowTitle("VPNDock")
+        self.setWindowTitle("PyroDock")
         QApplication.setQuitOnLastWindowClosed(False)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint

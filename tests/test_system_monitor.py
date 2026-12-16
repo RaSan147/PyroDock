@@ -3,8 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from powerdock.plugins.system.monitor import SystemMonitor
-from powerdock.plugins.system.plugin import SystemPlugin
+from pyrodock.plugins.system.monitor import SystemMonitor
+from pyrodock.plugins.system.plugin import SystemPlugin
 
 
 class SystemMonitorTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class SystemMonitorTests(unittest.TestCase):
 
         with (
             patch.dict(sys.modules, {"psutil": psutil}),
-            patch("powerdock.plugins.system.monitor.time.monotonic", side_effect=[0, 2, 4]),
+            patch("pyrodock.plugins.system.monitor.time.monotonic", side_effect=[0, 2, 4]),
         ):
             monitor = SystemMonitor()
             spike = monitor.snapshot()

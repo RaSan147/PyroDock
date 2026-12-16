@@ -13,7 +13,7 @@ from .ui.window import DockWindow
 class App:
     def __init__(self, config_path: Path):
         self._qapp = QApplication(sys.argv)
-        self._qapp.setApplicationName("vpndock")
+        self._qapp.setApplicationName("pyrodock")
         self._qapp.setQuitOnLastWindowClosed(True)
 
         self._config = Config(config_path)

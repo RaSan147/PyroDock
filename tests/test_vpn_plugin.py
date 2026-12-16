@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from powerdock.plugins.vpn.plugin import VpnPlugin
+from pyrodock.plugins.vpn.plugin import VpnPlugin
 
 
 class VpnPluginTests(unittest.TestCase):

@@ -433,7 +433,10 @@ pub fn text_field(
             let line_height = px(14.0);
             let run = TextRun {
                 len: display.len(),
-                font: gpui::font(font::PILL_FAMILY),
+                font: gpui::Font {
+                    weight: font::PILL_WEIGHT,
+                    ..gpui::font(font::PILL_FAMILY)
+                },
                 color: text_color.into(),
                 background_color: None,
                 underline: None,
@@ -737,14 +740,21 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
                 use gpui::{PathBuilder, point};
                 let left = bounds.origin.x + px(2.);
                 let right = bounds.origin.x + bounds.size.width - px(3.);
-                let top = bounds.origin.y + px(14.);
-                let bottom = bounds.origin.y + bounds.size.height - px(3.);
+                let top = bounds.origin.y + px(2.);
+                let bottom = bounds.origin.y + bounds.size.height - px(2.);
                 let width = f32::from(right - left);
                 let height = f32::from(bottom - top);
                 let now = Instant::now();
                 let display_time = now.checked_sub(SAMPLE_INTERVAL).unwrap_or(now);
                 let span =
                     (HISTORY_LEN.saturating_sub(1) as f32 * SAMPLE_INTERVAL.as_secs_f32()).max(0.001);
+                for fraction in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                    let y = bottom - px(height * fraction);
+                    window.paint_quad(fill(
+                        Bounds::new(point(left, y), size(px(width.max(1.0)), px(1.))),
+                        color::GRID_LINE,
+                    ));
+                }
                 for series in series.iter() {
                     if series.samples.is_empty() {
                         continue;
@@ -803,7 +813,40 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
                     }
                 }
             },
-        ))
+        ).size_full())
+        .into_any_element()
+}
+
+/// A chart with its legend row and a scale hint in the corner. Reused by every
+/// plugin that shows a time-series graph.
+pub fn chart_panel<const N: usize>(
+    legends: [(&'static str, Rgba); N],
+    scale_label: impl Into<SharedString>,
+    series: Vec<ChartSeries>,
+    height: f32,
+) -> AnyElement {
+    let mut legend_row = div().flex().gap(px(12.));
+    for (name, tint) in legends {
+        legend_row = legend_row.child(div().text_size(px(9.)).text_color(tint).child(name));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .w_full()
+                .justify_between()
+                .child(legend_row)
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(color::TEXT_MUTED)
+                        .child(scale_label.into()),
+                ),
+        )
+        .child(chart(series, height))
         .into_any_element()
 }
 

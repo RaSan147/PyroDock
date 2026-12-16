@@ -296,6 +296,7 @@ impl DockView {
 
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         chrome::configure_window(window);
+        chrome::set_rounded_region(window, f32::from(radius::ROOT));
         self.dock_window = window.window_handle().downcast::<DockView>();
         chrome::set_resize_state(false, self.expanded_upward);
         self.last_scale_factor = window.scale_factor();
@@ -351,6 +352,7 @@ impl DockView {
         if self.animating {
             return;
         }
+        chrome::set_rounded_region(window, f32::from(radius::ROOT));
         let bounds = window.bounds();
         let scale = window.scale_factor();
         if (scale - self.last_scale_factor).abs() > 0.001 {
@@ -554,6 +556,7 @@ impl DockView {
                     }
                     if done {
                         chrome::set_window_rect(window, to);
+                        chrome::set_rounded_region(window, f32::from(radius::ROOT));
                         dock.animating = false;
                         dock.pending_height = Some(final_height);
                         dock.logical_width = f32::from(to.size.width);
@@ -562,6 +565,7 @@ impl DockView {
                         return false;
                     }
                     chrome::set_window_rect(window, frame);
+                    chrome::set_rounded_region(window, f32::from(radius::ROOT));
                     cx.notify();
                     true
                 });
@@ -744,7 +748,7 @@ impl DockView {
             ));
         }
         items.push(ContextMenuItem::separator());
-        items.push(ContextMenuItem::action("Quit PowerDock", MenuCommand::Quit));
+        items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
         self.open_menu_window(items, position, window, cx);
     }
 
@@ -770,7 +774,7 @@ impl DockView {
             })
             .collect();
         items.push(ContextMenuItem::separator());
-        items.push(ContextMenuItem::action("Quit PowerDock", MenuCommand::Quit));
+        items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
         self.open_menu_window(items, position, window, cx);
     }
 
@@ -808,7 +812,7 @@ impl DockView {
             })
             .collect();
         items.push(ContextMenuItem::separator());
-        items.push(ContextMenuItem::action("Quit PowerDock", MenuCommand::Quit));
+        items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
         self.open_menu_window(items, position, window, cx);
     }
 
@@ -941,23 +945,6 @@ impl DockView {
             }
         }
         cx.notify();
-    }
-
-    pub fn focus_plugin_input(
-        &mut self,
-        plugin_id: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self
-            .plugins
-            .iter()
-            .find(|plugin| plugin.id() == plugin_id)
-            .and_then(|plugin| plugin.input_focus());
-        if let Some(handle) = handle {
-            window.focus(&handle, cx);
-            cx.notify();
-        }
     }
 
     pub fn plugin_key_input(
@@ -1464,6 +1451,23 @@ struct MenuView {
 }
 
 impl MenuView {
+    fn remove_after_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = window.window_handle().downcast::<MenuView>() else {
+            window.remove_window();
+            return;
+        };
+        chrome::hide_window(window);
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let _ = handle.update(cx, |_view, window, _cx| {
+                window.remove_window();
+            });
+        })
+        .detach();
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
@@ -1474,7 +1478,7 @@ impl MenuView {
             dock.menu_window_count = dock.menu_window_count.saturating_sub(1);
             cx.notify();
         });
-        window.remove_window();
+        self.remove_after_hide(window, cx);
     }
 
     fn activate(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -1488,7 +1492,7 @@ impl MenuView {
             dock.menu_window_count = dock.menu_window_count.saturating_sub(1);
             dock.run_menu_command(command, dock_window, cx);
         });
-        window.remove_window();
+        self.remove_after_hide(window, cx);
         if !quitting {
             let _ = dock_window.update(cx, |_dock, dock_window, _cx| {
                 dock_window.activate_window();

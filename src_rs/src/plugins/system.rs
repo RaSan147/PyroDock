@@ -26,7 +26,7 @@ struct Snapshot {
 struct SystemState {
     available: bool,
     snapshot: Option<Snapshot>,
-    history: VecDeque<(Instant, f32, f32, f64)>,
+    history: VecDeque<(Instant, f32, f32, f64, f64)>,
 }
 
 pub struct SystemPlugin {
@@ -130,7 +130,8 @@ impl SystemPlugin {
                             now,
                             snapshot.cpu_percent,
                             snapshot.ram_percent,
-                            snapshot.net_down_bps + snapshot.net_up_bps,
+                            snapshot.net_down_bps,
+                            snapshot.net_up_bps,
                         ));
                         while state.history.len() > widgets::HISTORY_LEN {
                             state.history.pop_front();
@@ -244,37 +245,44 @@ impl Plugin for SystemPlugin {
 
     fn render_detail(&self, _cx: &mut Context<DockView>) -> AnyElement {
         let state = self.state.lock().ok();
-        let samples: Vec<(Instant, f32, f32, f64)> = state
+        let samples: Vec<(Instant, f32, f32, f64, f64)> = state
             .as_ref()
             .map(|s| s.history.iter().copied().collect())
             .unwrap_or_default();
-        let peak = samples
-            .iter()
-            .map(|s| s.3)
-            .fold(1024.0 * 100.0, f64::max);
         let cpu_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.1)).collect();
         let ram_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.2)).collect();
-        let net_samples: Vec<(Instant, f32)> = samples
+        let peak = samples
             .iter()
-            .map(|s| (s.0, (s.3 * 100.0 / peak) as f32))
+            .map(|s| s.3.max(s.4))
+            .fold(0.0_f64, f64::max);
+        let scale = nice_network_scale(peak);
+        let down_samples: Vec<(Instant, f32)> = samples
+            .iter()
+            .map(|s| (s.0, (s.3 * 100.0 / scale) as f32))
             .collect();
-
-        let labels = gpui::div()
-            .flex()
-            .gap(gpui::px(12.))
-            .child(labels("CPU", color::ACCENT))
-            .child(labels("RAM", color::WARNING))
-            .child(labels("NET", color::SUCCESS));
+        let up_samples: Vec<(Instant, f32)> = samples
+            .iter()
+            .map(|s| (s.0, (s.4 * 100.0 / scale) as f32))
+            .collect();
         gpui::div()
             .flex()
             .flex_col()
-            .gap(gpui::px(2.))
-            .child(labels)
-            .child(widgets::chart(
+            .gap(gpui::px(6.))
+            .child(widgets::chart_panel(
+                [("CPU", color::ACCENT), ("RAM", color::WARNING)],
+                "0–100%",
                 vec![
                     widgets::ChartSeries::new(cpu_samples, color::ACCENT),
                     widgets::ChartSeries::new(ram_samples, color::WARNING),
-                    widgets::ChartSeries::new(net_samples, color::SUCCESS),
+                ],
+                52.0,
+            ))
+            .child(widgets::chart_panel(
+                [("DOWN", color::SUCCESS), ("UP", color::ACCENT)],
+                format!("max {}", format_rate(scale)),
+                vec![
+                    widgets::ChartSeries::new(down_samples, color::SUCCESS),
+                    widgets::ChartSeries::new(up_samples, color::ACCENT),
                 ],
                 52.0,
             ))
@@ -282,7 +290,7 @@ impl Plugin for SystemPlugin {
     }
 
     fn detail_height(&self) -> f32 {
-        70.0
+        138.0
     }
 
     fn dispose(&mut self) {
@@ -293,10 +301,19 @@ impl Plugin for SystemPlugin {
     }
 }
 
-fn labels(name: &'static str, tint: gpui::Rgba) -> AnyElement {
-    gpui::div()
-        .text_size(gpui::px(9.))
-        .text_color(tint)
-        .child(name)
-        .into_any_element()
+fn nice_network_scale(peak_bps: f64) -> f64 {
+    let value = peak_bps.max(1024.0);
+    let exponent = value.log10().floor();
+    let base = 10.0_f64.powf(exponent);
+    let fraction = value / base;
+    let step = if fraction <= 1.0 {
+        1.0
+    } else if fraction <= 2.0 {
+        2.0
+    } else if fraction <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    step * base
 }

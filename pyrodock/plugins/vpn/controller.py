@@ -39,7 +39,7 @@ class VpnController:
         try:
             resp = requests.get(
                 "https://api64.ipify.org?format=json",
-                headers={"User-Agent": "FloatingDock/0.1"},
+                headers={"User-Agent": "PyroDock/0.1"},
                 timeout=5,
             )
             resp.raise_for_status()
