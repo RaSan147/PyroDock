@@ -24,7 +24,7 @@ mod platform {
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateRoundRectRgn, DeleteObject, HGDIOBJ, HRGN, InvalidateRect,
+        ClientToScreen, CreateRectRgn, DeleteObject, HGDIOBJ, HRGN, InvalidateRect,
         ScreenToClient, SetWindowRgn, UpdateWindow,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -107,8 +107,8 @@ mod platform {
         }
     }
 
-    fn create_round_region(left: i32, top: i32, right: i32, bottom: i32, radius: i32) -> HRGN {
-        unsafe { CreateRoundRectRgn(left, top, right, bottom, radius, radius) }
+    fn create_visible_region(left: i32, top: i32, right: i32, bottom: i32) -> HRGN {
+        unsafe { CreateRectRgn(left, top, right, bottom) }
     }
 
     fn apply_window_region(hwnd: HWND, region: HRGN) {
@@ -151,8 +151,7 @@ mod platform {
         } else {
             (0, height)
         };
-        let radius = (12.0 * window.scale_factor()).round() as i32;
-        let region = create_round_region(0, top, rect.right.max(1), bottom, radius * 2);
+        let region = create_visible_region(0, top, rect.right.max(1), bottom);
         if !region.is_invalid() {
             apply_window_region(hwnd, region);
         }

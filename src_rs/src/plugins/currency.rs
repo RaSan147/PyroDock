@@ -109,9 +109,9 @@ impl Plugin for CurrencyPlugin {
             && state.amount.is_some()
             && !state.rate_error.is_empty()
         {
-            format!("{} → {} · rate unavailable", state.from, state.to)
+            format!("FX rate unavailable")
         } else if !state.from.is_empty() && !state.to.is_empty() && state.amount.is_some() {
-            format!("{} → {} · loading rate", state.from, state.to)
+            format!("Loading FX rate")
         } else {
             String::new()
         };
@@ -385,7 +385,7 @@ fn load_currencies(state: Arc<Mutex<CurrencyState>>) {
         .spawn(move || {
             let result = (|| -> Result<BTreeMap<String, String>, String> {
                 let client = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(10))
+                    .timeout(Duration::from_secs(60))
                     .build()
                     .map_err(|e| e.to_string())?;
                 let response = client
@@ -443,7 +443,7 @@ fn request_rate(state: Arc<Mutex<CurrencyState>>) {
         .spawn(move || {
             let result = (|| -> Result<Decimal, String> {
                 let client = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(10))
+                    .timeout(Duration::from_secs(60))
                     .build()
                     .map_err(|e| e.to_string())?;
                 let response = client
