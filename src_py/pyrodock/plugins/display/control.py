@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import sys
+import time
 from collections.abc import Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -333,6 +334,32 @@ def monitor_names(
     return names
 
 
+READ_RETRIES = 3
+READ_RETRY_DELAY = 0.12
+
+
+def friendly_error(raw: str) -> str:
+    lower = raw.lower()
+    if "checksum" in lower or "-1071241845" in lower:
+        return "DDC/CI read failed (checksum), try Refresh"
+    if len(raw) > 60:
+        return raw[:57] + "..."
+    return raw
+
+
+def _read_with_retry(read):
+    last: Exception | None = None
+    for attempt in range(READ_RETRIES + 1):
+        try:
+            return read()
+        except Exception as exc:
+            last = exc
+            if attempt < READ_RETRIES:
+                time.sleep(READ_RETRY_DELAY)
+    assert last is not None
+    raise last
+
+
 def read_monitor_values(monitor: MonitorControl) -> MonitorReading:
     brightness = None
     contrast = None
@@ -341,18 +368,18 @@ def read_monitor_values(monitor: MonitorControl) -> MonitorReading:
     try:
         with monitor:
             try:
-                brightness = monitor.get_luminance()
+                brightness = _read_with_retry(monitor.get_luminance)
             except Exception as exc:
-                brightness_error = str(exc)
+                brightness_error = friendly_error(str(exc))
                 log.exception("Failed to read monitor brightness")
             try:
-                contrast = monitor.get_contrast()
+                contrast = _read_with_retry(monitor.get_contrast)
             except Exception as exc:
-                contrast_error = str(exc)
+                contrast_error = friendly_error(str(exc))
                 log.exception("Failed to read monitor contrast")
     except Exception as exc:
-        brightness_error = brightness_error or str(exc)
-        contrast_error = contrast_error or str(exc)
+        brightness_error = brightness_error or friendly_error(str(exc))
+        contrast_error = contrast_error or friendly_error(str(exc))
         log.exception("Failed to access monitor controls")
     return MonitorReading(
         brightness, contrast, brightness_error, contrast_error

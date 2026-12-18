@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.plugin import Plugin, PluginContext
+from ...ui.theme import Colors
 from ...ui.widgets import Tile
 from .controller import AsyncRunner, ObsController
 
@@ -95,6 +96,32 @@ class ObsPlugin(Plugin):
         if self._state.get("streaming"):
             return ("LIVE", "danger")
         return ("OBS", "success")
+
+    def header_controls(self) -> list:
+        if not self._state.get("connected"):
+            return []
+        recording = bool(self._state.get("recording"))
+        muted = self._state.get("muted")
+        controls = []
+        if muted is not None:
+            controls.append((
+                "mic-off" if muted else "mic",
+                "Unmute mic" if muted else "Mute mic",
+                self._toggle_mute,
+                Colors.DANGER if muted else Colors.TEXT_SECONDARY,
+            ))
+        controls.append((
+            "stop" if recording else "record",
+            "Stop recording" if recording else "Start recording",
+            self._toggle_record,
+            Colors.DANGER,
+        ))
+        return controls
+
+    def _toggle_mute(self) -> None:
+        if not self._state.get("connected"):
+            return
+        self._submit_action(self._controller.toggle_mute(), "Mute")
 
     def primary_action(self) -> None:
         self._toggle_record()

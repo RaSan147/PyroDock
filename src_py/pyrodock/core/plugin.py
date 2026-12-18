@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Callable, ClassVar
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QMenu
@@ -67,6 +67,22 @@ class Plugin(QObject, metaclass=PluginMeta):
     def header_gpu_temperature(self) -> str | None:
         """Return an optional temperature for the secondary header line."""
         return None
+
+    def header_controls(self) -> list[tuple[str, str, Callable, str]]:
+        """Tiny buttons inside the pill: (icon, tooltip, callback, color)."""
+        return []
+
+    def header_subtext_control(self) -> tuple[str, str, Callable] | None:
+        """Optional tiny button after the subtext: (icon, tooltip, callback)."""
+        return None
+
+    def on_pill_context(self) -> bool:
+        """Hook run when the pill is right-clicked, before the menu opens.
+
+        Return True to consume the click (no menu is shown). Pill menus only
+        ever contain the plugin's own entries, never global ones.
+        """
+        return False
 
     def primary_action(self) -> None:
         """Called when the header pill is left-clicked."""

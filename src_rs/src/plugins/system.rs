@@ -65,10 +65,8 @@ impl SystemPlugin {
                     }
                 };
                 let mut prev_time = Instant::now();
-                let mut prev_down: u64 = networks
-                    .iter()
-                    .map(|(_, data)| data.total_received())
-                    .sum();
+                let mut prev_down: u64 =
+                    networks.iter().map(|(_, data)| data.total_received()).sum();
                 let mut prev_up: u64 = networks
                     .iter()
                     .map(|(_, data)| data.total_transmitted())
@@ -83,10 +81,8 @@ impl SystemPlugin {
                     system.refresh_memory();
                     networks.refresh(true);
                     let now = Instant::now();
-                    let down_total: u64 = networks
-                        .iter()
-                        .map(|(_, data)| data.total_received())
-                        .sum();
+                    let down_total: u64 =
+                        networks.iter().map(|(_, data)| data.total_received()).sum();
                     let up_total: u64 = networks
                         .iter()
                         .map(|(_, data)| data.total_transmitted())
@@ -142,11 +138,7 @@ impl SystemPlugin {
             })
             .ok();
 
-        Self {
-            state,
-            stop,
-            join,
-        }
+        Self { state, stop, join }
     }
 
     fn snapshot(&self) -> Option<Snapshot> {
@@ -198,10 +190,7 @@ impl Plugin for SystemPlugin {
 
     fn network_rates(&self) -> Option<(String, String)> {
         let snap = self.snapshot()?;
-        Some((
-            format_rate(snap.net_down_bps),
-            format_rate(snap.net_up_bps),
-        ))
+        Some((format_rate(snap.net_down_bps), format_rate(snap.net_up_bps)))
     }
 
     fn tile_title(&self) -> String {
@@ -237,10 +226,7 @@ impl Plugin for SystemPlugin {
             .unwrap_or_default();
         let cpu_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.1)).collect();
         let ram_samples: Vec<(Instant, f32)> = samples.iter().map(|s| (s.0, s.2)).collect();
-        let peak = samples
-            .iter()
-            .map(|s| s.3.max(s.4))
-            .fold(0.0_f64, f64::max);
+        let peak = samples.iter().map(|s| s.3.max(s.4)).fold(0.0_f64, f64::max);
         let scale = nice_network_scale(peak);
         let down_samples: Vec<(Instant, f32)> = samples
             .iter()

@@ -426,24 +426,35 @@ fn read(state: &Arc<Mutex<DisplayState>>, index: usize) {
     let Some(mut display) = monitors.into_iter().nth(index) else {
         return;
     };
-    let brightness = display
-        .handle
-        .get_vcp_feature(VCP_BRIGHTNESS)
-        .map(|v| v.value() as i32);
-    let contrast = display
-        .handle
-        .get_vcp_feature(VCP_CONTRAST)
-        .map(|v| v.value() as i32);
+    let mut get = |code: u8| {
+        let mut result = display
+            .handle
+            .get_vcp_feature(code)
+            .map(|v| v.value() as i32);
+        for _ in 0..3 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            result = display
+                .handle
+                .get_vcp_feature(code)
+                .map(|v| v.value() as i32);
+        }
+        result
+    };
+    let brightness = get(VCP_BRIGHTNESS);
+    let contrast = get(VCP_CONTRAST);
 
     // A Move happens through into_iter above, so re-enumerate for the error messages is
     // unnecessary; the errors are formatted from the results themselves.
     let (brightness, bright_err) = match brightness {
         Ok(value) => (Some(value), String::new()),
-        Err(error) => (None, error.to_string()),
+        Err(error) => (None, friendly_error(&error.to_string())),
     };
     let (contrast, contrast_err) = match contrast {
         Ok(value) => (Some(value), String::new()),
-        Err(error) => (None, error.to_string()),
+        Err(error) => (None, friendly_error(&error.to_string())),
     };
     if let Ok(mut state) = state.lock() {
         if state.selected != index {
@@ -472,6 +483,17 @@ fn read(state: &Arc<Mutex<DisplayState>>, index: usize) {
             Status::Danger
         });
         state.notice = None;
+    }
+}
+
+fn friendly_error(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("checksum") || lower.contains("-1071241845") {
+        "DDC/CI read failed (checksum), try Refresh".into()
+    } else if raw.chars().count() > 60 {
+        format!("{}...", raw.chars().take(57).collect::<String>())
+    } else {
+        raw.to_string()
     }
 }
 

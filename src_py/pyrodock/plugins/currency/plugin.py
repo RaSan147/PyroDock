@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.plugin import Plugin, PluginContext
-from ...ui.widgets import ActionButton, NoWheelComboBox, Tile
+from ...ui.widgets import ActionButton, SearchableComboBox, Tile
 from .converter import format_conversion, format_converted_value, parse_currencies, parse_rate
 
 log = logging.getLogger(__name__)
@@ -170,7 +170,7 @@ class CurrencyPlugin(Plugin):
         return amount
 
     def _currency_combo(self, selected: str) -> QComboBox:
-        combo = NoWheelComboBox()
+        combo = SearchableComboBox()
         combo.setStyleSheet(
             "QComboBox { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.10);"
             " border-radius: 6px; padding: 3px 6px; font-size: 11px; min-width: 72px; }"

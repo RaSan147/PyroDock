@@ -170,6 +170,14 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
             p.setBrush(QColor(color))
             p.drawEllipse(QRectF(4.0 * m, 4.0 * m, 8.0 * m, 8.0 * m))
 
+        elif name in ("mic", "mic-off"):
+            p.drawRoundedRect(QRectF(6.0 * m, 2.0 * m, 4.0 * m, 7.0 * m), 2.0 * m, 2.0 * m)
+            p.drawArc(QRectF(4.0 * m, 4.5 * m, 8.0 * m, 6.5 * m), 180 * 16, 180 * 16)
+            p.drawLine(QPointF(8.0 * m, 11.0 * m), QPointF(8.0 * m, 13.8 * m))
+            p.drawLine(QPointF(5.8 * m, 13.8 * m), QPointF(10.2 * m, 13.8 * m))
+            if name == "mic-off":
+                p.drawLine(QPointF(3.0 * m, 3.0 * m), QPointF(13.0 * m, 13.0 * m))
+
         elif name == "broadcast":
             p.setBrush(QColor(color))
             p.drawEllipse(QRectF(6.5 * m, 6.5 * m, 3.0 * m, 3.0 * m))
@@ -224,6 +232,16 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
             ]
             for i in range(len(pts) - 1):
                 p.drawLine(pts[i], pts[i + 1])
+
+        elif name == "eye" or name == "eye-off":
+            path = QPainterPath()
+            path.moveTo(1.5 * m, 8.0 * m)
+            path.quadTo(8.0 * m, 1.0 * m, 14.5 * m, 8.0 * m)
+            path.quadTo(8.0 * m, 15.0 * m, 1.5 * m, 8.0 * m)
+            p.drawPath(path)
+            p.drawEllipse(QRectF(5.8 * m, 5.8 * m, 4.4 * m, 4.4 * m))
+            if name == "eye-off":
+                p.drawLine(QPointF(2.5 * m, 13.5 * m), QPointF(13.5 * m, 2.5 * m))
 
         elif name == "close":
             p.drawLine(QPointF(4.2 * m, 4.2 * m), QPointF(11.8 * m, 11.8 * m))

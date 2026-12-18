@@ -1,12 +1,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DisplayId, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Subscription, TaskExt, Window,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DisplayId, FocusHandle,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, TaskExt, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size, svg,
 };
@@ -99,6 +99,8 @@ pub struct DockView {
     active_plugin: Option<&'static str>,
     dock_window: Option<WindowHandle<DockView>>,
     menu_window_count: usize,
+    /// Clicks that fall through a just-closed menu are ignored until this instant.
+    suppress_clicks_until: Instant,
     slider_drag: Option<SliderDrag>,
     subscriptions: Vec<Subscription>,
     pending_initial_expand: bool,
@@ -112,10 +114,7 @@ pub struct DockView {
     initial_bounds: Bounds<Pixels>,
 }
 
-pub fn restore_geometry(
-    config: &Config,
-    cx: &App,
-) -> (Bounds<Pixels>, f32, Option<DisplayId>) {
+pub fn restore_geometry(config: &Config, cx: &App) -> (Bounds<Pixels>, f32, Option<DisplayId>) {
     let primary = cx.primary_display();
     let primary_id = primary.as_ref().map(|display| display.id());
     let default_area = primary
@@ -127,7 +126,9 @@ pub fn restore_geometry(
         size(px(DEFAULT_WIDTH), px(COLLAPSED_HEIGHT)),
     );
 
-    let saved = config.get(&["window", "geometry"]).and_then(Value::as_array);
+    let saved = config
+        .get(&["window", "geometry"])
+        .and_then(Value::as_array);
     let Some(saved) = saved.filter(|array| array.len() == 4) else {
         return (default_bounds, DEFAULT_EXPANDED_HEIGHT, primary_id);
     };
@@ -155,12 +156,7 @@ pub fn restore_geometry(
         .as_deref()
         .and_then(|wanted| {
             displays.iter().find(|display| {
-                display
-                    .uuid()
-                    .ok()
-                    .map(|uuid| uuid.to_string())
-                    .as_deref()
-                    == Some(wanted)
+                display.uuid().ok().map(|uuid| uuid.to_string()).as_deref() == Some(wanted)
             })
         })
         .or_else(|| {
@@ -180,10 +176,7 @@ pub fn restore_geometry(
         return (default_bounds, 0.0, primary_id);
     };
     (
-        Bounds::new(
-            point(px(x), px(y)),
-            size(px(width), px(COLLAPSED_HEIGHT)),
-        ),
+        Bounds::new(point(px(x), px(y)), size(px(width), px(COLLAPSED_HEIGHT))),
         expanded_height,
         Some(display.id()),
     )
@@ -309,7 +302,14 @@ impl DockView {
                         return;
                     };
                     for direction in directions {
-                        plugin.perform(if direction > 0 { "scale_up" } else { "scale_down" }, cx);
+                        plugin.perform(
+                            if direction > 0 {
+                                "scale_up"
+                            } else {
+                                "scale_down"
+                            },
+                            cx,
+                        );
                     }
                     cx.notify();
                 });
@@ -340,8 +340,8 @@ impl DockView {
         .detach();
 
         let saved_manual = config.borrow().get_bool(&["window", "manual_height"]);
-        let first_launch = saved_manual.is_none()
-            && config.borrow().get(&["window", "geometry"]).is_none();
+        let first_launch =
+            saved_manual.is_none() && config.borrow().get(&["window", "geometry"]).is_none();
         if first_launch {
             config
                 .borrow_mut()
@@ -363,6 +363,7 @@ impl DockView {
             active_plugin: None,
             dock_window: None,
             menu_window_count: 0,
+            suppress_clicks_until: Instant::now(),
             slider_drag: None,
             subscriptions: Vec::new(),
             pending_initial_expand: false,
@@ -442,6 +443,9 @@ impl DockView {
         action: &'static str,
         cx: &mut Context<Self>,
     ) {
+        if self.clicks_suppressed() {
+            return;
+        }
         if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
             plugin.perform(action, cx);
         }
@@ -450,11 +454,22 @@ impl DockView {
     }
 
     fn plugin_primary(&mut self, plugin_id: &'static str, cx: &mut Context<Self>) {
+        if self.clicks_suppressed() {
+            return;
+        }
         if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
             plugin.primary(cx);
         }
         self.save_config();
         cx.notify();
+    }
+
+    fn clicks_suppressed(&self) -> bool {
+        Instant::now() < self.suppress_clicks_until
+    }
+
+    fn suppress_clicks(&mut self) {
+        self.suppress_clicks_until = Instant::now() + Duration::from_millis(350);
     }
 
     fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &App) {
@@ -567,7 +582,12 @@ impl DockView {
         let duration =
             (ANIMATION_MIN_MS + distance * 0.22).clamp(ANIMATION_MIN_MS, ANIMATION_MAX_MS);
         let frames = ((duration / (1000.0 / 60.0)).ceil() as u32).max(1);
-        self.reveal = Some(Reveal { from, to, frame: 1, frames });
+        self.reveal = Some(Reveal {
+            from,
+            to,
+            frame: 1,
+            frames,
+        });
         self.animating = true;
     }
 
@@ -586,7 +606,10 @@ impl DockView {
             self.animating = false;
             self.settle_pending = true;
         } else {
-            self.reveal = Some(Reveal { frame: reveal.frame + 1, ..reveal });
+            self.reveal = Some(Reveal {
+                frame: reveal.frame + 1,
+                ..reveal
+            });
             window.request_animation_frame();
         }
     }
@@ -594,10 +617,7 @@ impl DockView {
     fn save_config(&mut self) {
         {
             let mut config = self.config.borrow_mut();
-            config.set(
-                &["window", "expanded"],
-                Value::Bool(self.expanded),
-            );
+            config.set(&["window", "expanded"], Value::Bool(self.expanded));
             let _ = config.save();
         }
     }
@@ -616,10 +636,9 @@ impl DockView {
     }
 
     fn set_pill_enabled(&mut self, plugin_id: &str, enabled: bool) {
-        self.config.borrow_mut().set(
-            &["window", "pills", plugin_id],
-            Value::Bool(enabled),
-        );
+        self.config
+            .borrow_mut()
+            .set(&["window", "pills", plugin_id], Value::Bool(enabled));
         self.save_config();
     }
 
@@ -678,11 +697,7 @@ impl DockView {
             upward = space_above > space_below;
             self.expanded_upward = upward;
         }
-        let space = if upward {
-            space_above
-        } else {
-            space_below
-        };
+        let space = if upward { space_above } else { space_below };
         let target = desired.min(space.max(COLLAPSED_HEIGHT));
         let current_height = f32::from(bounds.size.height);
         let flipped = upward != previous_upward && current_height > COLLAPSED_HEIGHT + 0.5;
@@ -727,10 +742,7 @@ impl DockView {
 
     /// Rect the native window should have when no transition is running: exactly the
     /// visible dock strip, anchored to the same edge the reveal grows from.
-    fn settle_bounds(
-        &self,
-        window: &Window,
-    ) -> Option<(chrome::WindowTarget, Bounds<Pixels>)> {
+    fn settle_bounds(&self, window: &Window) -> Option<(chrome::WindowTarget, Bounds<Pixels>)> {
         // Growing upward has to move the window's top edge, and Windows shows the
         // stale buffer at the new origin for a frame. Keep the envelope while
         // collapsed upward so the next expand only changes the clip region.
@@ -764,12 +776,7 @@ impl DockView {
         }
     }
 
-    fn click_pill(
-        &mut self,
-        plugin_id: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn click_pill(&mut self, plugin_id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if self.expanded && self.active_plugin == Some(plugin_id) {
             self.collapse(window, cx);
         } else {
@@ -778,12 +785,7 @@ impl DockView {
         }
     }
 
-    fn open_root_menu(
-        &mut self,
-        position: Point<Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_root_menu(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let mut items = vec![ContextMenuItem::action(
             if self.expanded { "Collapse" } else { "Expand" },
             MenuCommand::ToggleExpand,
@@ -802,7 +804,7 @@ impl DockView {
         }
         items.push(ContextMenuItem::separator());
         items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
-        self.open_menu_window(items, position, window, cx);
+        self.open_menu_window(items, position, window, cx, false);
     }
 
     fn open_toggles_menu(
@@ -820,15 +822,12 @@ impl DockView {
                 } else {
                     format!("Show {} pill", plugin.name())
                 };
-                ContextMenuItem::action(
-                    label,
-                    MenuCommand::TogglePill(plugin.id()),
-                )
+                ContextMenuItem::action(label, MenuCommand::TogglePill(plugin.id()))
             })
             .collect();
         items.push(ContextMenuItem::separator());
         items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
-        self.open_menu_window(items, position, window, cx);
+        self.open_menu_window(items, position, window, cx, false);
     }
 
     fn open_plugin_menu(
@@ -838,6 +837,19 @@ impl DockView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let mut include_global = false;
+        let mut consumed = false;
+        if let Some(plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|plugin| plugin.id() == plugin_id)
+        {
+            consumed = plugin.on_pill_context(cx);
+            include_global = plugin.menu_includes_global();
+        }
+        if consumed {
+            return;
+        }
         let entries: Vec<MenuEntry> = self
             .plugins
             .iter()
@@ -864,9 +876,11 @@ impl DockView {
                 }
             })
             .collect();
-        items.push(ContextMenuItem::separator());
-        items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
-        self.open_menu_window(items, position, window, cx);
+        if include_global {
+            items.push(ContextMenuItem::separator());
+            items.push(ContextMenuItem::action("Quit PyroDock", MenuCommand::Quit));
+        }
+        self.open_menu_window(items, position, window, cx, false);
     }
 
     pub fn open_plugin_dropdown(
@@ -903,7 +917,7 @@ impl DockView {
                 }
             })
             .collect();
-        self.open_menu_window(items, position, window, cx);
+        self.open_menu_window(items, position, window, cx, true);
     }
 
     fn open_menu_window(
@@ -912,6 +926,7 @@ impl DockView {
         position: Point<Pixels>,
         window: &Window,
         cx: &mut Context<Self>,
+        searchable: bool,
     ) {
         if items.is_empty() {
             return;
@@ -919,17 +934,15 @@ impl DockView {
         let Some(dock_window) = self.dock_window else {
             return;
         };
-        let width = 220.0_f32;
+        let width = if searchable { 280.0 } else { 220.0 };
         let screen_position = window.bounds().origin + position;
         let display = window.display(cx).or_else(|| cx.primary_display());
         let display_id = display.as_ref().map(|display| display.id());
         let area = display
             .as_ref()
             .map(|display| display.visible_bounds())
-            .unwrap_or_else(|| {
-                Bounds::new(Point::default(), size(px(1280.), px(720.)))
-            });
-        let height = menu_height(&items)
+            .unwrap_or_else(|| Bounds::new(Point::default(), size(px(1280.), px(720.))));
+        let height = (menu_height(&items) + if searchable { 30.0 } else { 0.0 })
             .min(260.0)
             .min((f32::from(area.size.height) - 16.0).max(60.0));
         let min_x = f32::from(area.origin.x);
@@ -959,9 +972,15 @@ impl DockView {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        cx.open_window(options, move |_, cx| {
+        cx.open_window(options, move |window, cx| {
+            let focus_handle = cx.focus_handle();
+            window.focus(&focus_handle, cx);
             cx.new(|_| MenuView {
                 items,
+                query: String::new(),
+                searchable,
+                focus_handle,
+                search_focused: false,
                 dock_window,
                 activation_subscription: None,
                 has_been_active: false,
@@ -977,6 +996,7 @@ impl DockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.suppress_clicks();
         match command {
             MenuCommand::Plugin(plugin_id, action) => {
                 if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
@@ -1006,7 +1026,11 @@ impl DockView {
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        if let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.id() == plugin_id) {
+        if let Some(plugin) = self
+            .plugins
+            .iter_mut()
+            .find(|plugin| plugin.id() == plugin_id)
+        {
             plugin.text_input(event, cx);
         }
         self.save_config();
@@ -1020,6 +1044,8 @@ impl DockView {
             if summary.subtext.is_empty() && !header.subtext.is_empty() {
                 summary.subtext = header.subtext;
                 summary.subtext_value = header.subtext_value;
+                summary.subtext_control = header.subtext_control;
+                summary.subtext_plugin = plugin.id();
             }
             if !header.currency.is_empty() {
                 summary.currency = header.currency;
@@ -1089,6 +1115,37 @@ impl DockView {
                             .text_color(status.color()),
                     )
                     .child(div().child(label))
+                    .children(header.controls.iter().map(|control| {
+                        let action = control.action;
+                        div()
+                            .id(SharedString::from(format!("pill-{id}-{action}")))
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(gpui::rgba(0xffffff2e)))
+                            .tooltip({
+                                let tip = SharedString::from(control.tooltip.clone());
+                                move |_window, cx| {
+                                    cx.new(|_| crate::widgets::TextTooltip(tip.clone())).into()
+                                }
+                            })
+                            .child(
+                                svg()
+                                    .path(icon_path(control.icon))
+                                    .size(px(12.))
+                                    .text_color(control.color),
+                            )
+                            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.plugin_action(id, action, cx);
+                            }))
+                    }))
                     .on_click(cx.listener(move |this, _event, window, cx| {
                         cx.stop_propagation();
                         this.click_pill(id, window, cx);
@@ -1122,6 +1179,37 @@ impl DockView {
                 ));
             }
             details = details.child(label);
+            if let Some(control) = summary.subtext_control.clone() {
+                let id = summary.subtext_plugin;
+                let action = control.action;
+                details = details.child(
+                    div()
+                        .id(SharedString::from(format!("subtext-{id}-{action}")))
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(gpui::rgba(0xffffff2e)))
+                        .tooltip({
+                            let tip = SharedString::from(control.tooltip.clone());
+                            move |_window, cx| {
+                                cx.new(|_| crate::widgets::TextTooltip(tip.clone())).into()
+                            }
+                        })
+                        .child(
+                            svg()
+                                .path(icon_path(control.icon))
+                                .size(px(12.))
+                                .text_color(control.color),
+                        )
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            cx.stop_propagation();
+                            this.plugin_action(id, action, cx);
+                        })),
+                );
+            }
         }
         if let Some(temperature) = &summary.temperature {
             details = details.child(
@@ -1213,7 +1301,11 @@ impl DockView {
             .border_1()
             .border_color(color::ACTION_BORDER)
             .cursor_pointer()
-            .hover(|style| style.bg(color::BTN_BG_HOVER).border_color(color::BTN_BORDER_HOVER))
+            .hover(|style| {
+                style
+                    .bg(color::BTN_BG_HOVER)
+                    .border_color(color::BTN_BORDER_HOVER)
+            })
             .active(|style| style.bg(color::BTN_BG_PRESS))
             .child(
                 svg()
@@ -1271,7 +1363,7 @@ impl DockView {
             .pb(px(3.))
             .on_mouse_down(
                 MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     this.open_toggles_menu(event.position, window, cx);
                 }),
@@ -1396,17 +1488,12 @@ impl DockView {
                 let height = this.visual_height.max(COLLAPSED_HEIGHT);
                 let menu_height = (this.plugins.len() as f32 * 26.0 + 43.0).min(260.0);
                 let y = if this.expanded_upward {
-                    let offset =
-                        (f32::from(window.bounds().size.height) - height).max(0.0);
+                    let offset = (f32::from(window.bounds().size.height) - height).max(0.0);
                     offset + FOOTER_HEIGHT + 2.0
                 } else {
                     (height - 36.0 - menu_height).max(8.0)
                 };
-                this.open_toggles_menu(
-                    point(px(8.), px(y)),
-                    window,
-                    cx,
-                );
+                this.open_toggles_menu(point(px(8.), px(y)), window, cx);
             }));
 
         div()
@@ -1448,8 +1535,7 @@ impl DockView {
         if width <= 0.0 {
             return;
         }
-        let fraction =
-            (f32::from(position.x - drag.bounds.origin.x) / width).clamp(0.0, 1.0);
+        let fraction = (f32::from(position.x - drag.bounds.origin.x) / width).clamp(0.0, 1.0);
         let value = (fraction * 100.0).round() as i32;
         if value == drag.value {
             return;
@@ -1491,7 +1577,44 @@ impl DockView {
         }
         cx.notify();
     }
+}
 
+/// Lower is a better hit: the label starts with the query, then the query is
+/// the leading initials of its words, then the query occurs anywhere inside.
+fn menu_search_rank(label: &str, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(2);
+    }
+    let label = label.to_lowercase();
+    if label.starts_with(query) {
+        return Some(0);
+    }
+    let initials: String = label
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .filter_map(|word| word.chars().next())
+        .collect();
+    if initials.starts_with(query) {
+        return Some(1);
+    }
+    if label.contains(query) { Some(2) } else { None }
+}
+
+fn ranked_menu_items(items: &[ContextMenuItem], query: &str) -> Vec<usize> {
+    let mut ranked: Vec<(u8, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            if item.separator {
+                return None;
+            }
+            menu_search_rank(&item.label, query).map(|rank| (rank, index))
+        })
+        .collect();
+    if !query.is_empty() {
+        ranked.sort_by_key(|(rank, index)| (*rank, *index));
+    }
+    ranked.into_iter().map(|(_, index)| index).collect()
 }
 
 fn menu_height(items: &[ContextMenuItem]) -> f32 {
@@ -1504,6 +1627,10 @@ fn menu_height(items: &[ContextMenuItem]) -> f32 {
 
 struct MenuView {
     items: Vec<ContextMenuItem>,
+    query: String,
+    searchable: bool,
+    focus_handle: FocusHandle,
+    search_focused: bool,
     dock_window: WindowHandle<DockView>,
     activation_subscription: Option<Subscription>,
     has_been_active: bool,
@@ -1564,18 +1691,28 @@ impl MenuView {
 impl Render for MenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.activation_subscription.is_none() {
-            self.activation_subscription = Some(cx.observe_window_activation(
-                window,
-                |this, window, cx| {
+            self.activation_subscription =
+                Some(cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
                         this.has_been_active = true;
                     } else if this.has_been_active {
                         this.close(window, cx);
                     }
-                },
-            ));
+                }));
+        }
+        if self.searchable && !self.search_focused {
+            self.search_focused = true;
+            let focus_handle = self.focus_handle.clone();
+            // The focus node is registered while this frame paints, so focusing
+            // now is a no-op. Defer until the searchable menu can receive keys.
+            cx.on_next_frame(window, move |this, window, cx| {
+                if !this.closed {
+                    focus_handle.focus(window, cx);
+                }
+            });
         }
 
+        let query = self.query.to_lowercase();
         let mut panel = div()
             .id("menu-scroll")
             .size_full()
@@ -1589,8 +1726,81 @@ impl Render for MenuView {
             .border_color(color::MENU_BORDER)
             .shadow_lg()
             .font_family(font::FAMILY)
-            .text_color(color::TEXT_PRIMARY);
-        for (index, item) in self.items.iter().enumerate() {
+            .text_color(color::TEXT_PRIMARY)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if !this.searchable {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let mods = &event.keystroke.modifiers;
+                match key {
+                    "escape" => this.close(window, cx),
+                    "backspace" => {
+                        this.query.pop();
+                        cx.notify();
+                    }
+                    "enter" => {
+                        let query = this.query.to_lowercase();
+                        let command =
+                            ranked_menu_items(&this.items, &query)
+                                .into_iter()
+                                .find_map(|index| {
+                                    let item = &this.items[index];
+                                    if item.disabled {
+                                        None
+                                    } else {
+                                        item.command.clone()
+                                    }
+                                });
+                        if let Some(command) = command {
+                            this.activate(command, window, cx);
+                        }
+                    }
+                    _ => {
+                        if mods.control || mods.platform || mods.alt {
+                            return;
+                        }
+                        // GPUI puts the typed glyph in key_char ("A", " ") and the
+                        // key name in key ("a", "space"). Reading key drops shifted
+                        // characters and never sees a focused target.
+                        if let Some(text) = event.keystroke.key_char.as_deref() {
+                            if !text.is_empty() && !text.chars().any(|ch| ch.is_control()) {
+                                this.query.push_str(text);
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+            }));
+        if self.searchable {
+            let hint = if self.query.is_empty() {
+                "Type to search".to_string()
+            } else {
+                self.query.clone()
+            };
+            panel = panel.child(
+                div()
+                    .h(px(26.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .text_size(font::MENU_SIZE)
+                    .text_color(if self.query.is_empty() {
+                        color::TEXT_MUTED
+                    } else {
+                        color::TEXT_PRIMARY
+                    })
+                    .child(hint),
+            );
+        }
+        let visible: Vec<usize> = if self.searchable && !query.is_empty() {
+            ranked_menu_items(&self.items, &query)
+        } else {
+            (0..self.items.len()).collect()
+        };
+        for index in visible {
+            let item = &self.items[index];
             if item.separator {
                 panel = panel.child(
                     div()
@@ -1627,12 +1837,10 @@ impl Render for MenuView {
                         }))
                         .on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(
-                                move |this, _event: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.activate(right_click_command.clone(), window, cx);
-                                },
-                            ),
+                            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.activate(right_click_command.clone(), window, cx);
+                            }),
                         );
                 }
             }
@@ -1646,6 +1854,8 @@ impl Render for MenuView {
 struct HeaderSummary {
     subtext: String,
     subtext_value: String,
+    subtext_control: Option<crate::plugin::PillControl>,
+    subtext_plugin: &'static str,
     currency: String,
     currency_value: String,
     network: Option<(String, String)>,

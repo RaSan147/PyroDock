@@ -24,6 +24,9 @@ use windows::core::{HSTRING, PCWSTR};
 
 pub struct AdapterSample {
     pub name: String,
+    pub bus: u32,
+    pub device: u32,
+    pub function: u32,
     pub vram_used: u64,
     pub vram_total: u64,
     pub usage_percent: f32,
@@ -50,7 +53,11 @@ impl Adapters {
             };
             // Rate counters need a baseline before the first formatted read.
             PdhCollectQueryData(query);
-            Some(Self { query, memory, engines })
+            Some(Self {
+                query,
+                memory,
+                engines,
+            })
         }
     }
 
@@ -82,14 +89,20 @@ impl Adapters {
 
         enumerate_adapters()
             .into_iter()
-            .map(|(name, luid, vram_total)| {
-                let key = (luid.HighPart, luid.LowPart);
+            .map(|adapter| {
+                let key = (adapter.luid.HighPart, adapter.luid.LowPart);
                 AdapterSample {
-                    name,
+                    name: adapter.name,
+                    bus: adapter.bus,
+                    device: adapter.device,
+                    function: adapter.function,
                     vram_used: used_by_luid.get(&key).copied().unwrap_or(0.0) as u64,
-                    vram_total,
-                    usage_percent: usage_by_luid.get(&key).copied().unwrap_or(0.0).clamp(0.0, 100.0)
-                        as f32,
+                    vram_total: adapter.vram_total,
+                    usage_percent: usage_by_luid
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 100.0) as f32,
                 }
             })
             .collect()
@@ -104,7 +117,16 @@ impl Drop for Adapters {
     }
 }
 
-fn enumerate_adapters() -> Vec<(String, LUID, u64)> {
+struct ListedAdapter {
+    name: String,
+    luid: LUID,
+    bus: u32,
+    device: u32,
+    function: u32,
+    vram_total: u64,
+}
+
+fn enumerate_adapters() -> Vec<ListedAdapter> {
     let mut adapters = Vec::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return adapters;
@@ -116,23 +138,39 @@ fn enumerate_adapters() -> Vec<(String, LUID, u64)> {
             continue;
         };
         let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
-        if software || !has_pci_location(desc.AdapterLuid) {
+        if software {
             continue;
         }
-        let len = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
-        let name = String::from_utf16_lossy(&desc.Description[..len]);
-        adapters.push((name, desc.AdapterLuid, desc.DedicatedVideoMemory as u64));
+        let Some((bus, device, function)) = pci_address(desc.AdapterLuid) else {
+            continue;
+        };
+        let len = desc
+            .Description
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(desc.Description.len());
+        adapters.push(ListedAdapter {
+            name: String::from_utf16_lossy(&desc.Description[..len]),
+            luid: desc.AdapterLuid,
+            bus,
+            device,
+            function,
+            vram_total: desc.DedicatedVideoMemory as u64,
+        });
     }
     adapters
 }
 
 /// Virtual adapters (virtual displays, remote sessions) mirror a real card's
 /// name and memory size but have no PCI location.
-fn has_pci_location(luid: LUID) -> bool {
+fn pci_address(luid: LUID) -> Option<(u32, u32, u32)> {
     unsafe {
-        let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, hAdapter: 0 };
+        let mut open = D3DKMT_OPENADAPTERFROMLUID {
+            AdapterLuid: luid,
+            hAdapter: 0,
+        };
         if D3DKMTOpenAdapterFromLuid(&mut open).is_err() {
-            return false;
+            return None;
         }
         let mut address = D3DKMT_ADAPTERADDRESS::default();
         let mut query = D3DKMT_QUERYADAPTERINFO {
@@ -142,8 +180,14 @@ fn has_pci_location(luid: LUID) -> bool {
             PrivateDriverDataSize: size_of::<D3DKMT_ADAPTERADDRESS>() as u32,
         };
         let queried = D3DKMTQueryAdapterInfo(&mut query).is_ok();
-        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter });
-        queried && address.BusNumber != u32::MAX
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        });
+        (queried && address.BusNumber != u32::MAX).then_some((
+            address.BusNumber,
+            address.DeviceNumber,
+            address.FunctionNumber,
+        ))
     }
 }
 
@@ -158,7 +202,13 @@ unsafe fn read_counter(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     let mut buffer_size = 0u32;
     let mut item_count = 0u32;
     unsafe {
-        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut buffer_size, &mut item_count, None);
+        PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &mut buffer_size,
+            &mut item_count,
+            None,
+        );
         if buffer_size == 0 || item_count == 0 {
             return Vec::new();
         }
@@ -208,6 +258,9 @@ mod tests {
         let name = "pid_1234_luid_0x00000000_0x0001A391_phys_0_eng_0_engtype_3D";
         assert_eq!(parse_luid(name), Some((0, 0x0001_A391)));
         assert_eq!(engine_type(name), Some("3D"));
-        assert_eq!(parse_luid("luid_0x00000000_0x000178a6_phys_0"), Some((0, 0x0001_78A6)));
+        assert_eq!(
+            parse_luid("luid_0x00000000_0x000178a6_phys_0"),
+            Some((0, 0x0001_78A6))
+        );
     }
 }

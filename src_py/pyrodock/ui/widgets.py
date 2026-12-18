@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, QStringListModel, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QGuiApplication,
@@ -14,6 +14,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QComboBox,
+    QCompleter,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -32,6 +33,73 @@ from .theme import Colors
 class NoWheelComboBox(QComboBox):
     def wheelEvent(self, event: QWheelEvent) -> None:
         event.ignore()
+
+
+def search_rank(label: str, query: str) -> int | None:
+    """Lower is a better hit: label prefix, then leading word initials, then anywhere."""
+    query = query.strip().lower()
+    if not query:
+        return 2
+    folded = label.lower()
+    if folded.startswith(query):
+        return 0
+    initials = "".join(word[0] for word in "".join(
+        ch if ch.isalnum() else " " for ch in folded
+    ).split())
+    if initials.startswith(query):
+        return 1
+    if query in folded:
+        return 2
+    return None
+
+
+class SearchableComboBox(NoWheelComboBox):
+    """Editable combo that filters its items as you type. The typed text is
+    never inserted as a new item; leaving the field restores the last choice
+    when nothing matches. Completions are ordered by prefix, then initials,
+    then a match anywhere in the label."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._completion_model = QStringListModel(self)
+        completer = QCompleter(self._completion_model, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.setCompleter(completer)
+        edit = self.lineEdit()
+        if edit is not None:
+            edit.textEdited.connect(self._refilter)
+            edit.editingFinished.connect(self._commit_or_revert)
+
+    def _ranked(self, query: str) -> list[tuple[int, int, str]]:
+        ranked: list[tuple[int, int, str]] = []
+        for index in range(self.count()):
+            label = self.itemText(index)
+            rank = search_rank(label, query)
+            if rank is not None:
+                ranked.append((rank, index, label))
+        ranked.sort(key=lambda row: (row[0], row[1]))
+        return ranked
+
+    def _refilter(self, text: str) -> None:
+        labels = [label for _rank, _index, label in self._ranked(text)]
+        self._completion_model.setStringList(labels)
+        completer = self.completer()
+        if completer is not None and text.strip():
+            completer.complete()
+
+    def _commit_or_revert(self) -> None:
+        text = self.currentText().strip()
+        index = self.findText(text, Qt.MatchFlag.MatchFixedString)
+        if index < 0:
+            ranked = self._ranked(text)
+            index = ranked[0][1] if ranked else -1
+        if index >= 0:
+            self.setCurrentIndex(index)
+        else:
+            self.setCurrentIndex(max(self.currentIndex(), 0))
 
 
 class NoWheelSlider(QSlider):
@@ -332,7 +400,63 @@ class Pill(QPushButton):
         self._label = label
         self._status = status
         self._stable_width = 0
+        self._controls: list[QPushButton] = []
+        self._controls_key: tuple = ()
+        self._controls_width = 0
         self._apply()
+
+    _CTRL_SIZE = 16
+    _CTRL_GAP = 2
+
+    def set_controls(self, controls: list[tuple[str, str, Callable, str]]) -> None:
+        """controls: (icon_name, tooltip, callback, color) tiny buttons inside the pill."""
+        key = tuple((c[0], c[1], c[3]) for c in controls)
+        if key == self._controls_key:
+            for btn, c in zip(self._controls, controls):
+                btn.clicked.disconnect()
+                btn.clicked.connect(lambda _=False, cb=c[2]: cb())
+            return
+        self._controls_key = key
+        for btn in self._controls:
+            btn.deleteLater()
+        self._controls = []
+        for icon, tip, cb, color in controls:
+            btn = QPushButton(self)
+            btn.setFlat(True)
+            btn.setFixedSize(self._CTRL_SIZE, self._CTRL_SIZE)
+            btn.setIcon(get_icon(icon, color, 12))
+            btn.setIconSize(QSize(12, 12))
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                "QPushButton { background: transparent; border: none; padding: 0; }"
+                "QPushButton:hover { background: rgba(255,255,255,0.18); border-radius: 8px; }"
+            )
+            btn.clicked.connect(lambda _=False, cb=cb: cb())
+            btn.show()
+            self._controls.append(btn)
+        n = len(self._controls)
+        self._controls_width = (
+            n * self._CTRL_SIZE + (n - 1) * self._CTRL_GAP + 4 if n else 0
+        )
+        self.setStyleSheet(
+            f"padding-right: {self._controls_width + 6}px;" if n else ""
+        )
+        self._stable_width = 0
+        self._apply()
+        self._place_controls()
+
+    def _place_controls(self) -> None:
+        x = self.width() - 6
+        y = (self.height() - self._CTRL_SIZE) // 2
+        for btn in reversed(self._controls):
+            x -= self._CTRL_SIZE
+            btn.move(x, y)
+            x -= self._CTRL_GAP
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_controls()
 
     def update_state(self, label: str, status: str) -> None:
         if label == self._label and status == self._status:
@@ -349,6 +473,7 @@ class Pill(QPushButton):
         self.setToolTip(f"{self._label} — {self._status}")
         self._stable_width = max(self._stable_width, self.sizeHint().width())
         self.setMinimumWidth(self._stable_width)
+        self._place_controls()
 
 
 class DragGrip(DragLabel):
@@ -401,6 +526,19 @@ class Header(QWidget):
             f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
         )
         details_layout.addWidget(self._ip_label)
+        self._ip_control = QPushButton()
+        self._ip_control.setFixedSize(16, 16)
+        self._ip_control.setFlat(True)
+        self._ip_control.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ip_control.setStyleSheet(
+            "QPushButton { background: transparent; border: none; border-radius: 8px; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.18); }"
+        )
+        self._ip_control.setIconSize(QSize(12, 12))
+        self._ip_control.hide()
+        self._ip_control_callback = None
+        self._ip_control.clicked.connect(self._on_ip_control_clicked)
+        details_layout.addWidget(self._ip_control)
 
         self._temperature_group, self._temperature_value = self._make_header_rate(
             details_layout, "thermometer", Colors.WARNING, "GPU temperature"
@@ -456,6 +594,21 @@ class Header(QWidget):
         self._ip_label.set_copy_value(copy_value)
         self._ip_label.setVisible(bool(text))
         self._update_details_visibility()
+
+    def set_ip_control(self, control) -> None:
+        if control is None or not self._ip_label.text():
+            self._ip_control_callback = None
+            self._ip_control.hide()
+            return
+        icon, tooltip, callback = control
+        self._ip_control_callback = callback
+        self._ip_control.setIcon(get_icon(icon, Colors.TEXT_SECONDARY, 12))
+        self._ip_control.setToolTip(tooltip)
+        self._ip_control.show()
+
+    def _on_ip_control_clicked(self) -> None:
+        if self._ip_control_callback is not None:
+            self._ip_control_callback()
 
     def set_currency(self, text: str, copy_value: str = "") -> None:
         self._currency_visible = bool(text)

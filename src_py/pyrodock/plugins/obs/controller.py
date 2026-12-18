@@ -83,7 +83,18 @@ class ObsController:
             rec = await self._ws.call(simpleobsws.Request("GetRecordStatus"))
             stream = await self._ws.call(simpleobsws.Request("GetStreamStatus"))
             scene = await self._ws.call(simpleobsws.Request("GetCurrentProgramScene"))
+            muted = None
+            try:
+                name = await self._mic_name()
+                if name:
+                    mr = await self._ws.call(
+                        simpleobsws.Request("GetInputMute", {"inputName": name})
+                    )
+                    muted = bool(mr.responseData.get("inputMuted", False))
+            except Exception:
+                muted = None
             return {
+                "muted": muted,
                 "connected": True,
                 "recording": bool(rec.responseData.get("outputActive", False)),
                 "paused": bool(rec.responseData.get("outputPaused", False)),
@@ -93,6 +104,25 @@ class ObsController:
         except Exception as e:
             self._ws = None
             return {"connected": False, "error": str(e)}
+
+    async def _mic_name(self) -> str:
+        import simpleobsws
+        res = await self._ws.call(simpleobsws.Request("GetSpecialInputs"))
+        data = res.responseData or {}
+        for key in ("mic1", "mic2", "mic3", "mic4"):
+            if data.get(key):
+                return data[key]
+        return ""
+
+    async def toggle_mute(self) -> None:
+        import simpleobsws
+        await self.ensure_connected()
+        name = await self._mic_name()
+        if not name:
+            raise RuntimeError("no microphone input configured in OBS")
+        await self._ws.call(
+            simpleobsws.Request("ToggleInputMute", {"inputName": name})
+        )
 
     async def toggle_record(self) -> None:
         import simpleobsws

@@ -78,7 +78,6 @@ impl CurrencyPlugin {
             .ok();
         plugin
     }
-
 }
 
 impl Plugin for CurrencyPlugin {
@@ -117,7 +116,11 @@ impl Plugin for CurrencyPlugin {
         };
         Header {
             label: "FX".into(),
-            status: Some(if success { Status::Success } else { Status::Warning }),
+            status: Some(if success {
+                Status::Success
+            } else {
+                Status::Warning
+            }),
             currency,
             currency_value: state.copy_value.clone(),
             ..Default::default()
@@ -243,9 +246,13 @@ impl Plugin for CurrencyPlugin {
         if state.currencies.is_empty() {
             return Vec::new();
         }
-        state.currencies.iter().map(|(code, name)| {
-            MenuEntry::new(format!("{code} · {name}"), format!("select_{key}:{code}"))
-        }).collect()
+        state
+            .currencies
+            .iter()
+            .map(|(code, name)| {
+                MenuEntry::new(format!("{code} · {name}"), format!("select_{key}:{code}"))
+            })
+            .collect()
     }
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
@@ -266,9 +273,8 @@ impl Plugin for CurrencyPlugin {
                 },
             )
         };
-        let amount_field =
-            widgets::text_field(cx, "currency", "", "currency-amount", &self.amount)
-                .w(gpui::px(72.));
+        let amount_field = widgets::text_field(cx, "currency", "", "currency-amount", &self.amount)
+            .w(gpui::px(72.));
         gpui::div()
             .flex()
             .items_center()
@@ -310,9 +316,7 @@ impl Plugin for CurrencyPlugin {
                 .ok()
                 .filter(|value| *value >= Decimal::ZERO)
         };
-        let stored = parsed
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        let stored = parsed.map(|value| value.to_string()).unwrap_or_default();
         {
             let mut state = self.state.lock().unwrap();
             state.amount = parsed;
@@ -352,7 +356,9 @@ fn configured_amount(value: Option<&Value>) -> Option<Decimal> {
     match value {
         Some(Value::Bool(_)) | None => None,
         Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) => Decimal::from_str_exact(s).ok().filter(|d| *d >= Decimal::ZERO),
+        Some(Value::String(s)) => Decimal::from_str_exact(s)
+            .ok()
+            .filter(|d| *d >= Decimal::ZERO),
         Some(Value::Number(n)) => Decimal::from_str_exact(&n.to_string())
             .ok()
             .filter(|d| *d >= Decimal::ZERO),
@@ -375,7 +381,11 @@ fn next_currency(state: &Arc<Mutex<CurrencyState>>, source: bool) -> Option<Stri
     }
     let keys: Vec<&String> = state.currencies.keys().collect();
     let current = if source { &state.from } else { &state.to };
-    let index = keys.iter().position(|k| *k == current).map(|i| i + 1).unwrap_or(0);
+    let index = keys
+        .iter()
+        .position(|k| *k == current)
+        .map(|i| i + 1)
+        .unwrap_or(0);
     Some(keys[index % keys.len()].clone())
 }
 
@@ -528,7 +538,9 @@ fn parse_rate(payload: &Value, source: &str, target: &str) -> Result<Decimal, St
         .ok_or_else(|| "Exchange-rate response must be an object".to_string())?;
     let base = object.get("base").and_then(Value::as_str).unwrap_or("");
     if !base.eq_ignore_ascii_case(source) {
-        return Err(format!("Exchange-rate response has an unexpected base for {source}"));
+        return Err(format!(
+            "Exchange-rate response has an unexpected base for {source}"
+        ));
     }
     let quote = object.get("quote").and_then(Value::as_str).unwrap_or("");
     if !quote.eq_ignore_ascii_case(target) {
@@ -559,7 +571,12 @@ fn format_amount(value: Decimal) -> String {
         }
         grouped.push(ch);
     }
-    format!("{}{}.{}", if negative { "-" } else { "" }, grouped, fraction)
+    format!(
+        "{}{}.{}",
+        if negative { "-" } else { "" },
+        grouped,
+        fraction
+    )
 }
 
 fn format_amount_plain(value: Decimal) -> String {

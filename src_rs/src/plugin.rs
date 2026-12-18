@@ -1,6 +1,6 @@
-use gpui::{AnyElement, Context, KeyDownEvent, Rgba};
 use crate::theme::color;
 use crate::window::DockView;
+use gpui::{AnyElement, Context, KeyDownEvent, Rgba};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -27,8 +27,20 @@ pub struct Header {
     pub status: Option<Status>,
     pub subtext: String,
     pub subtext_value: String,
+    /// Tiny clickable icon drawn right after the subtext (e.g. show/hide).
+    pub subtext_control: Option<PillControl>,
     pub currency: String,
     pub currency_value: String,
+    /// Tiny clickable icon buttons drawn inside the pill.
+    pub controls: Vec<PillControl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PillControl {
+    pub action: &'static str,
+    pub icon: &'static str,
+    pub tooltip: String,
+    pub color: Rgba,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +126,17 @@ pub trait Plugin {
     fn perform(&mut self, _action: &str, _cx: &mut Context<DockView>) {}
     fn menu(&self) -> Vec<MenuEntry> {
         Vec::new()
+    }
+    /// Hook run when the pill is right-clicked, before the menu opens.
+    /// Return `true` to consume the click (no menu is shown).
+    fn on_pill_context(&mut self, _cx: &mut Context<DockView>) -> bool {
+        false
+    }
+    /// Whether the pill's right-click menu also lists the global entries
+    /// (pill toggles are never included; this only controls "Quit PyroDock").
+    /// Pill menus are plugin-specific by default.
+    fn menu_includes_global(&self) -> bool {
+        false
     }
     fn dropdown(&self, _key: &str) -> Vec<MenuEntry> {
         Vec::new()

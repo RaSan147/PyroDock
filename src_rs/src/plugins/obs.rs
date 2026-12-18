@@ -11,7 +11,8 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::config::Config;
-use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status};
+use crate::plugin::{ActionSpec, Header, MenuEntry, PillControl, Plugin, Status};
+use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
 
@@ -320,9 +321,38 @@ impl Plugin for ObsPlugin {
         } else {
             ("OBS", Status::Success)
         };
+        let mut controls = Vec::new();
+        if let Some(mic) = &state.mic {
+            controls.push(PillControl {
+                action: "toggle_mic",
+                icon: if mic.muted { "mic-off" } else { "mic" },
+                tooltip: if mic.muted { "Unmute mic" } else { "Mute mic" }.into(),
+                color: if mic.muted {
+                    color::DANGER
+                } else {
+                    color::TEXT_SECONDARY
+                },
+            });
+        }
+        controls.push(PillControl {
+            action: "toggle_record",
+            icon: if state.recording { "stop" } else { "record" },
+            tooltip: if state.recording {
+                "Stop recording"
+            } else {
+                "Start recording"
+            }
+            .into(),
+            color: if state.recording {
+                color::TEXT_PRIMARY
+            } else {
+                color::DANGER
+            },
+        });
         Header {
             label: label.into(),
             status: Some(status),
+            controls,
             ..Default::default()
         }
     }

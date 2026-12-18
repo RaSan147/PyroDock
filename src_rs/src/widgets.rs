@@ -442,10 +442,14 @@ pub fn text_field(
                 underline: None,
                 strikethrough: None,
             };
-            let line = window
-                .text_system()
-                .shape_line(SharedString::from(display), font_size, &[run], None);
-            let top = bounds.top() + px((f32::from(bounds.size.height) - f32::from(line_height)).max(0.0) / 2.0);
+            let line = window.text_system().shape_line(
+                SharedString::from(display),
+                font_size,
+                &[run],
+                None,
+            );
+            let top = bounds.top()
+                + px((f32::from(bounds.size.height) - f32::from(line_height)).max(0.0) / 2.0);
             let origin = point(bounds.left(), top);
             let (start, end) = if anchor <= cursor {
                 (anchor, cursor)
@@ -463,17 +467,9 @@ pub fn text_field(
                     rgba(0x60a5fa55),
                 ));
             }
-            let _ = line.paint(
-                origin,
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
             if focus.is_focused(window) {
-                let caret_x = bounds.left()
-                    + line.x_for_index(if empty { 0 } else { cursor });
+                let caret_x = bounds.left() + line.x_for_index(if empty { 0 } else { cursor });
                 window.paint_quad(fill(
                     Bounds::new(
                         point(caret_x, top + px(1.)),
@@ -596,7 +592,7 @@ pub fn tile_card() -> Div {
         .border_color(color::TILE_BORDER)
 }
 
-struct TextTooltip(SharedString);
+pub struct TextTooltip(pub SharedString);
 
 impl Render for TextTooltip {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -647,7 +643,11 @@ pub fn action_button(
         );
     if enabled {
         button = button
-            .hover(|style| style.bg(color::BTN_BG_HOVER).border_color(color::BTN_BORDER_HOVER))
+            .hover(|style| {
+                style
+                    .bg(color::BTN_BG_HOVER)
+                    .border_color(color::BTN_BORDER_HOVER)
+            })
             .active(|style| style.bg(color::BTN_BG_PRESS))
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 cx.stop_propagation();
@@ -657,9 +657,7 @@ pub fn action_button(
         button = button.opacity(0.45);
     }
     if !tooltip.is_empty() {
-        button = button.tooltip(move |_window, cx| {
-            cx.new(|_| TextTooltip(tooltip.clone())).into()
-        });
+        button = button.tooltip(move |_window, cx| cx.new(|_| TextTooltip(tooltip.clone())).into());
     }
     button.into_any_element()
 }
@@ -693,7 +691,11 @@ pub fn text_button(
         .child(label);
     if enabled {
         button = button
-            .hover(|style| style.bg(color::BTN_BG_HOVER).border_color(color::BTN_BORDER_HOVER))
+            .hover(|style| {
+                style
+                    .bg(color::BTN_BG_HOVER)
+                    .border_color(color::BTN_BORDER_HOVER)
+            })
             .active(|style| style.bg(color::BTN_BG_PRESS))
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 cx.stop_propagation();
@@ -754,10 +756,8 @@ pub fn menu_button(
     label: impl Into<SharedString>,
 ) -> AnyElement {
     let label = label.into();
-    let element_id = SharedString::from(format!(
-        "menu-button-{plugin_id}-{key}-{}",
-        label.as_ref()
-    ));
+    let element_id =
+        SharedString::from(format!("menu-button-{plugin_id}-{key}-{}", label.as_ref()));
     div()
         .id(element_id)
         .h(px(24.))
@@ -772,15 +772,17 @@ pub fn menu_button(
         .text_size(px(11.))
         .text_color(color::TEXT_PRIMARY)
         .cursor_pointer()
-        .hover(|style| style.bg(color::BTN_BG_HOVER).border_color(color::BTN_BORDER_HOVER))
+        .hover(|style| {
+            style
+                .bg(color::BTN_BG_HOVER)
+                .border_color(color::BTN_BORDER_HOVER)
+        })
         .active(|style| style.bg(color::BTN_BG_PRESS))
         .child(label)
-        .on_click(cx.listener(
-            move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.open_plugin_dropdown(plugin_id, key, event.position(), window, cx);
-            },
-        ))
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_plugin_dropdown(plugin_id, key, event.position(), window, cx);
+        }))
         .into_any_element()
 }
 
@@ -801,108 +803,113 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
     div()
         .h(px(height))
         .w_full()
-        .child(gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                use gpui::{PathBuilder, point};
-                let left = bounds.origin.x + px(2.);
-                let right = bounds.origin.x + bounds.size.width - px(3.);
-                let top = bounds.origin.y + px(2.);
-                let bottom = bounds.origin.y + bounds.size.height - px(2.);
-                let width = f32::from(right - left);
-                let height = f32::from(bottom - top);
-                let now = Instant::now();
-                let display_time = now.checked_sub(SAMPLE_INTERVAL).unwrap_or(now);
-                let span =
-                    (HISTORY_LEN.saturating_sub(1) as f32 * SAMPLE_INTERVAL.as_secs_f32()).max(0.001);
-                for fraction in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
-                    let y = bottom - px(height * fraction);
-                    window.paint_quad(fill(
-                        Bounds::new(point(left, y), size(px(width.max(1.0)), px(1.))),
-                        color::GRID_LINE,
-                    ));
-                }
-                for series in series.iter() {
-                    if series.samples.is_empty() {
-                        continue;
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    use gpui::{PathBuilder, point};
+                    let left = bounds.origin.x + px(2.);
+                    let right = bounds.origin.x + bounds.size.width - px(3.);
+                    let top = bounds.origin.y + px(2.);
+                    let bottom = bounds.origin.y + bounds.size.height - px(2.);
+                    let width = f32::from(right - left);
+                    let height = f32::from(bottom - top);
+                    let now = Instant::now();
+                    let display_time = now.checked_sub(SAMPLE_INTERVAL).unwrap_or(now);
+                    let span = (HISTORY_LEN.saturating_sub(1) as f32
+                        * SAMPLE_INTERVAL.as_secs_f32())
+                    .max(0.001);
+                    for fraction in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                        let y = bottom - px(height * fraction);
+                        window.paint_quad(fill(
+                            Bounds::new(point(left, y), size(px(width.max(1.0)), px(1.))),
+                            color::GRID_LINE,
+                        ));
                     }
-                    let mut points = Vec::new();
-                    let mut last_visible: Option<(Instant, f32)> = None;
-                    for &(at, value) in &series.samples {
-                        if at > display_time {
-                            break;
-                        }
-                        let age = display_time.saturating_duration_since(at).as_secs_f32();
-                        let ratio = 1.0 - age / span;
-                        if ratio < 0.0 {
+                    for series in series.iter() {
+                        if series.samples.is_empty() {
                             continue;
                         }
-                        let x = left + px(width * ratio);
-                        let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
-                        points.push((x, y, ratio));
-                        last_visible = Some((at, value));
-                    }
-                    if let Some((prev_at, prev_value)) = last_visible {
-                        if let Some(&(next_at, next_value)) =
-                            series.samples.iter().find(|(at, _)| *at > display_time)
-                        {
-                            let dt = next_at
-                                .saturating_duration_since(prev_at)
-                                .as_secs_f32()
-                                .max(0.001);
-                            let progress = (display_time
-                                .saturating_duration_since(prev_at)
-                                .as_secs_f32()
-                                / dt)
-                                .clamp(0.0, 1.0);
-                            let eased = 1.0 - (1.0 - progress).powi(3);
-                            let value = prev_value + (next_value - prev_value) * eased;
+                        let mut points = Vec::new();
+                        let mut last_visible: Option<(Instant, f32)> = None;
+                        for &(at, value) in &series.samples {
+                            if at > display_time {
+                                break;
+                            }
+                            let age = display_time.saturating_duration_since(at).as_secs_f32();
+                            let ratio = 1.0 - age / span;
+                            if ratio < 0.0 {
+                                continue;
+                            }
+                            let x = left + px(width * ratio);
+                            let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
+                            points.push((x, y, ratio));
+                            last_visible = Some((at, value));
+                        }
+                        if let Some((prev_at, prev_value)) = last_visible {
+                            if let Some(&(next_at, next_value)) =
+                                series.samples.iter().find(|(at, _)| *at > display_time)
+                            {
+                                let dt = next_at
+                                    .saturating_duration_since(prev_at)
+                                    .as_secs_f32()
+                                    .max(0.001);
+                                let progress = (display_time
+                                    .saturating_duration_since(prev_at)
+                                    .as_secs_f32()
+                                    / dt)
+                                    .clamp(0.0, 1.0);
+                                let eased = 1.0 - (1.0 - progress).powi(3);
+                                let value = prev_value + (next_value - prev_value) * eased;
+                                let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
+                                points.push((right, y, 1.0));
+                            } else {
+                                // No newer sample yet: hold the latest value to the right edge.
+                                let y =
+                                    bottom - px(height * (prev_value.clamp(0.0, 100.0) / 100.0));
+                                points.push((right, y, 1.0));
+                            }
+                        } else if let Some(&(_, value)) = series.samples.last() {
+                            // Just started sampling: show the first value at the right edge.
                             let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
                             points.push((right, y, 1.0));
-                        } else {
-                            // No newer sample yet: hold the latest value to the right edge.
-                            let y = bottom - px(height * (prev_value.clamp(0.0, 100.0) / 100.0));
-                            points.push((right, y, 1.0));
                         }
-                    } else if let Some(&(_, value)) = series.samples.last() {
-                        // Just started sampling: show the first value at the right edge.
-                        let y = bottom - px(height * (value.clamp(0.0, 100.0) / 100.0));
-                        points.push((right, y, 1.0));
-                    }
-                    let fade_horizon = 0.12;
-                    let fade_end = points
-                        .windows(2)
-                        .position(|segment| (segment[0].2 + segment[1].2) * 0.5 >= fade_horizon)
-                        .unwrap_or(points.len().saturating_sub(1));
-                    for segment in points.windows(2).take(fade_end) {
-                        let (x1, y1, ratio1) = segment[0];
-                        let (x2, y2, ratio2) = segment[1];
-                        let fade_progress =
-                            (((ratio1 + ratio2) * 0.5) / fade_horizon).clamp(0.0, 1.0);
-                        let mut tint = series.color;
-                        tint.a *= fade_progress * fade_progress * (3.0 - 2.0 * fade_progress);
-                        let mut builder = PathBuilder::stroke(px(1.5));
-                        builder.move_to(point(x1, y1));
-                        builder.line_to(point(x2, y2));
-                        if let Ok(path) = builder.build() {
-                            window.paint_path(path, tint);
-                        }
-                    }
-                    if let Some(&(x, y, _)) = points.get(fade_end) {
-                        let mut builder = PathBuilder::stroke(px(1.5));
-                        builder.move_to(point(x, y));
-                        for &(x, y, _) in points.iter().skip(fade_end + 1) {
-                            builder.line_to(point(x, y));
-                        }
-                        if points.len() > fade_end + 1 {
+                        let fade_horizon = 0.12;
+                        let fade_end = points
+                            .windows(2)
+                            .position(|segment| (segment[0].2 + segment[1].2) * 0.5 >= fade_horizon)
+                            .unwrap_or(points.len().saturating_sub(1));
+                        for segment in points.windows(2).take(fade_end) {
+                            let (x1, y1, ratio1) = segment[0];
+                            let (x2, y2, ratio2) = segment[1];
+                            let fade_progress =
+                                (((ratio1 + ratio2) * 0.5) / fade_horizon).clamp(0.0, 1.0);
+                            let mut tint = series.color;
+                            tint.a *= fade_progress * fade_progress * (3.0 - 2.0 * fade_progress);
+                            let mut builder = PathBuilder::stroke(px(1.5));
+                            builder.move_to(point(x1, y1));
+                            builder.line_to(point(x2, y2));
                             if let Ok(path) = builder.build() {
-                                window.paint_path(path, series.color);
+                                window.paint_path(path, tint);
+                            }
+                        }
+                        if let Some(&(x, y, _)) = points.get(fade_end) {
+                            let mut builder = PathBuilder::stroke(px(1.5));
+                            builder.move_to(point(x, y));
+                            for &(x, y, _) in points.iter().skip(fade_end + 1) {
+                                builder.line_to(point(x, y));
+                            }
+                            if points.len() > fade_end + 1 {
+                                if let Ok(path) = builder.build() {
+                                    window.paint_path(path, series.color);
+                                }
                             }
                         }
                     }
-                }
-            },
-        ).size_full())
+                },
+            )
+            .size_full(),
+        )
         .into_any_element()
 }
 
@@ -980,15 +987,11 @@ pub fn slider(
                     ));
                 }
                 if enabled {
-                    let handle_x = bounds.origin.x
-                        + px(f32::from(bounds.size.width) * fraction);
-                    let handle_top = bounds.origin.y
-                        + px((f32::from(bounds.size.height) - 10.0) / 2.0);
+                    let handle_x = bounds.origin.x + px(f32::from(bounds.size.width) * fraction);
+                    let handle_top =
+                        bounds.origin.y + px((f32::from(bounds.size.height) - 10.0) / 2.0);
                     window.paint_quad(quad(
-                        Bounds::new(
-                            point(handle_x - px(5.), handle_top),
-                            size(px(10.), px(10.)),
-                        ),
+                        Bounds::new(point(handle_x - px(5.), handle_top), size(px(10.), px(10.))),
                         px(5.),
                         color::TEXT_PRIMARY,
                         px(0.),
@@ -997,56 +1000,40 @@ pub fn slider(
                     ));
                     let bounds_copy = bounds;
                     let weak_down = weak.clone();
-                    window.on_mouse_event(
-                        move |event: &MouseDownEvent, _phase, _window, cx| {
-                            if event.button != MouseButton::Left
-                                || !bounds_copy.contains(&event.position)
-                            {
-                                return;
-                            }
-                            let width = f32::from(bounds_copy.size.width);
-                            if width <= 0.0 {
-                                return;
-                            }
-                            let fraction = (f32::from(
-                                event.position.x - bounds_copy.origin.x,
-                            ) / width)
-                                .clamp(0.0, 1.0);
-                            let value = (fraction * 100.0).round() as i32;
-                            weak_down
-                                .update(cx, |this, cx| {
-                                    this.begin_slider_drag(
-                                        plugin_id,
-                                        control,
-                                        bounds_copy,
-                                        value,
-                                        cx,
-                                    );
-                                })
-                                .ok();
-                        },
-                    );
+                    window.on_mouse_event(move |event: &MouseDownEvent, _phase, _window, cx| {
+                        if event.button != MouseButton::Left
+                            || !bounds_copy.contains(&event.position)
+                        {
+                            return;
+                        }
+                        let width = f32::from(bounds_copy.size.width);
+                        if width <= 0.0 {
+                            return;
+                        }
+                        let fraction = (f32::from(event.position.x - bounds_copy.origin.x) / width)
+                            .clamp(0.0, 1.0);
+                        let value = (fraction * 100.0).round() as i32;
+                        weak_down
+                            .update(cx, |this, cx| {
+                                this.begin_slider_drag(plugin_id, control, bounds_copy, value, cx);
+                            })
+                            .ok();
+                    });
                 }
                 let weak_move = weak.clone();
-                window.on_mouse_event(
-                    move |event: &MouseMoveEvent, _phase, _window, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            weak_move
-                                .update(cx, |this, cx| {
-                                    this.update_slider_drag(event.position, cx);
-                                })
-                                .ok();
-                        }
-                    },
-                );
-                let weak_up = weak.clone();
-                window.on_mouse_event(
-                    move |_event: &MouseUpEvent, _phase, _window, cx| {
-                        weak_up
-                            .update(cx, |this, cx| this.end_slider_drag(cx))
+                window.on_mouse_event(move |event: &MouseMoveEvent, _phase, _window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        weak_move
+                            .update(cx, |this, cx| {
+                                this.update_slider_drag(event.position, cx);
+                            })
                             .ok();
-                    },
-                );
+                    }
+                });
+                let weak_up = weak.clone();
+                window.on_mouse_event(move |_event: &MouseUpEvent, _phase, _window, cx| {
+                    weak_up.update(cx, |this, cx| this.end_slider_drag(cx)).ok();
+                });
             },
         )
         .size_full(),

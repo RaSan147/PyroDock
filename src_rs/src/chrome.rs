@@ -24,8 +24,8 @@ mod platform {
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateRectRgn, DeleteObject, HGDIOBJ, HRGN, InvalidateRect,
-        ScreenToClient, SetWindowRgn, UpdateWindow,
+        ClientToScreen, CreateRectRgn, DeleteObject, HGDIOBJ, HRGN, InvalidateRect, ScreenToClient,
+        SetWindowRgn, UpdateWindow,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -368,8 +368,19 @@ mod platform {
                 | WS_POPUP.0;
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let ex_style = (ex_style | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) & !WS_EX_APPWINDOW.0;
+            let ex_style = (ex_style | WS_EX_TOOLWINDOW.0) & !(WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
+            // GPUI may have already placed the popup in the topmost band; drop it so
+            // fullscreen apps and games can cover the dock.
+            let _ = SetWindowPos(
+                hwnd,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
         set_window_icons(hwnd);
     }
@@ -380,11 +391,13 @@ mod platform {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW,
-            SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON,
+            SM_CXSMICON, SendMessageW, WM_SETICON,
         };
         unsafe {
-            let Ok(module) = GetModuleHandleW(None) else { return };
+            let Ok(module) = GetModuleHandleW(None) else {
+                return;
+            };
             for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
                 let px = GetSystemMetrics(metric);
                 if let Ok(icon) = LoadImageW(
@@ -505,6 +518,7 @@ pub fn configure_window(window: &Window, bounds: Bounds<Pixels>) {
 #[cfg(not(windows))]
 pub fn configure_window(_window: &Window, _bounds: Bounds<Pixels>) {}
 
+/// true: stay above fullscreen apps/games; false (default): step aside for them.
 #[cfg(windows)]
 pub fn clear_accent(window: &Window) {
     platform::clear_accent(window);

@@ -1,7 +1,4 @@
-use std::collections::HashMap;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -11,55 +8,53 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context};
 use serde_json::Value;
 
-use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status};
+use super::vpn_client::{ClientView, VpnClient};
+use super::vpn_nord::Nord;
+use super::vpn_openvpn::OpenVpn;
+use super::vpn_warp::Warp;
+
+use crate::plugin::{ActionSpec, Header, MenuEntry, PillControl, Plugin, Status};
 use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
 
 #[derive(Clone)]
-struct VpnStatus {
-    warp: String,
-    openvpn: String,
-    openvpn_profile: String,
-    installed_warp: bool,
-    installed_openvpn: bool,
+struct ProfileRow {
+    client: String,
+    profile: String,
+    label: String,
 }
 
-impl Default for VpnStatus {
+struct VpnState {
+    views: Vec<ClientView>,
+    profiles: Vec<ProfileRow>,
+    public_ip: String,
+    ip_error: String,
+    ip_hidden: bool,
+    footer_ip_hidden: bool,
+    notice: Option<(String, Instant)>,
+}
+
+impl Default for VpnState {
     fn default() -> Self {
         Self {
-            warp: String::new(),
-            openvpn: String::new(),
-            openvpn_profile: String::new(),
-            installed_warp: false,
-            installed_openvpn: false,
+            views: Vec::new(),
+            profiles: Vec::new(),
+            public_ip: String::new(),
+            ip_error: String::new(),
+            ip_hidden: false,
+            footer_ip_hidden: false,
+            notice: None,
         }
     }
 }
 
-#[derive(Clone)]
-struct Profile {
-    is_warp: bool,
-    name: String,
-}
-
-#[derive(Default)]
-struct VpnState {
-    status: Option<VpnStatus>,
-    profiles: Vec<Profile>,
-    public_ip: String,
-    ip_error: String,
-    notice: Option<(String, Instant)>,
-}
-
 enum VpnCommand {
     Refresh,
-    WarpConnect,
-    WarpDisconnect,
-    OpenVpnConnect(String),
-    OpenVpnDisconnect,
+    Connect { client: String, profile: String },
+    Disconnect { client: String },
+    Apply(String),
     DisconnectAll,
-    RefreshProfiles,
 }
 
 pub struct VpnPlugin {
@@ -100,47 +95,70 @@ impl VpnPlugin {
         std::thread::Builder::new()
             .name("vpn-worker".into())
             .spawn(move || {
-                let mut profiles_map: HashMap<String, PathBuf> = HashMap::new();
-                let mut previous = VpnStatus::default();
-                refresh_profiles(&mut profiles_map, &worker_state);
+                let mut clients = open_clients();
+                let mut previous = Vec::new();
                 loop {
+                    let mut notice = None;
                     match rx.recv_timeout(Duration::from_secs(3)) {
-                        Ok(command) => {
-                            let outcome = match command {
-                                VpnCommand::Refresh => Ok(()),
-                                VpnCommand::WarpConnect => run_warp("connect"),
-                                VpnCommand::WarpDisconnect => run_warp("disconnect"),
-                                VpnCommand::OpenVpnConnect(profile) => {
-                                    openvpn_connect(&profile, &profiles_map)
-                                }
-                                VpnCommand::OpenVpnDisconnect => openvpn_disconnect_all(),
-                                VpnCommand::DisconnectAll => {
-                                    let _ = run_warp("disconnect");
-                                    openvpn_disconnect_all()
-                                }
-                                VpnCommand::RefreshProfiles => {
-                                    refresh_profiles(&mut profiles_map, &worker_state);
-                                    Ok(())
-                                }
-                            };
-                            let message = match outcome {
-                                Ok(()) => Some(("Action requested".to_string(), Instant::now())),
-                                Err(error) => Some((format!("Action failed: {error}"), Instant::now())),
-                            };
-                            if let Ok(mut state) = worker_state.lock() {
-                                state.notice = message;
+                        Ok(VpnCommand::Refresh) => {
+                            for client in &mut clients {
+                                client.refresh();
                             }
-                            let _ = worker_trigger.swap(true, Ordering::Relaxed);
+                        }
+                        Ok(VpnCommand::Connect { client, profile }) => {
+                            for other in clients.iter_mut() {
+                                if other.id() != client {
+                                    let _ = other.disconnect();
+                                }
+                            }
+                            notice = Some(match clients.iter_mut().find(|item| item.id() == client) {
+                                Some(target) => target.connect(&profile),
+                                None => Err(format!("unknown vpn {client}")),
+                            });
+                        }
+                        Ok(VpnCommand::Disconnect { client }) => {
+                            notice = Some(match clients.iter_mut().find(|item| item.id() == client) {
+                                Some(target) => target.disconnect(),
+                                None => Err(format!("unknown vpn {client}")),
+                            });
+                        }
+                        Ok(VpnCommand::Apply(action)) => {
+                            for client in &mut clients {
+                                match client.apply(&action) {
+                                    Ok(true) => break,
+                                    Ok(false) => {}
+                                    Err(error) => {
+                                        notice = Some(Err(error));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Ok(VpnCommand::DisconnectAll) => {
+                            for client in &mut clients {
+                                let _ = client.disconnect();
+                            }
+                            notice = Some(Ok(()));
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
-                    let status = collect_status(&profiles_map);
-                    let changed = (status.warp == "Connected") != (previous.warp == "Connected")
-                        || (status.openvpn == "Connected") != (previous.openvpn == "Connected");
-                    previous = status.clone();
+                    let (views, profiles) = publish(&mut clients);
+                    let connected = connected_titles(&views);
+                    let changed = connected != previous;
+                    previous = connected;
                     if let Ok(mut state) = worker_state.lock() {
-                        state.status = Some(status);
+                        if let Some(message) = views.iter().find_map(|view| view.message.clone()) {
+                            state.notice = Some((message, Instant::now()));
+                        }
+                        state.views = views;
+                        state.profiles = profiles;
+                        if let Some(outcome) = notice {
+                            state.notice = Some(match outcome {
+                                Ok(()) => ("Action requested".into(), Instant::now()),
+                                Err(error) => (format!("Action failed: {error}"), Instant::now()),
+                            });
+                        }
                         if let Some((_, at)) = &state.notice {
                             if at.elapsed() > Duration::from_secs(7) {
                                 state.notice = None;
@@ -161,27 +179,73 @@ impl VpnPlugin {
         }
     }
 
-    fn current_profile(&self) -> Option<Profile> {
+    fn current_row(&self) -> Option<ProfileRow> {
         let state = self.state.lock().ok()?;
         state.profiles.get(self.selected).cloned()
     }
 
     fn selected_connected(&self) -> bool {
-        let Some(profile) = self.current_profile() else {
+        let Some(row) = self.current_row() else {
             return false;
         };
         let Ok(state) = self.state.lock() else {
             return false;
         };
-        let Some(status) = &state.status else {
-            return false;
-        };
-        if profile.is_warp {
-            status.warp == "Connected"
-        } else {
-            status.openvpn == "Connected"
-                && !status.openvpn_profile.is_empty()
-                && status.openvpn_profile.eq_ignore_ascii_case(&profile.name)
+        row_connected(&state.views, &row)
+    }
+}
+
+fn open_clients() -> Vec<Box<dyn VpnClient>> {
+    vec![
+        Box::new(Warp::new()),
+        Box::new(Nord::new()),
+        Box::new(OpenVpn::new()),
+    ]
+}
+
+fn publish(clients: &mut [Box<dyn VpnClient>]) -> (Vec<ClientView>, Vec<ProfileRow>) {
+    let mut views = Vec::new();
+    let mut profiles = Vec::new();
+    for client in clients {
+        let view = client.poll();
+        for profile in &view.profiles {
+            profiles.push(ProfileRow {
+                client: view.id.clone(),
+                profile: profile.id.clone(),
+                label: profile.label.clone(),
+            });
+        }
+        views.push(view);
+    }
+    (views, profiles)
+}
+
+fn connected_titles(views: &[ClientView]) -> Vec<String> {
+    views
+        .iter()
+        .filter(|view| view.state == "Connected")
+        .map(|view| view.title.clone())
+        .collect()
+}
+
+fn row_connected(views: &[ClientView], row: &ProfileRow) -> bool {
+    let Some(view) = views.iter().find(|view| view.id == row.client) else {
+        return false;
+    };
+    view.state == "Connected"
+        && (view.active_profile.is_empty() || view.active_profile.eq_ignore_ascii_case(&row.profile))
+}
+
+fn install_hint(views: &[ClientView]) -> String {
+    let names: Vec<&str> = views.iter().map(|view| view.product.as_str()).collect();
+    match names.as_slice() {
+        [] => "No VPN installed".into(),
+        [one] => format!("Install {one}"),
+        [first, second] => format!("Install {first} or {second}"),
+        many => {
+            let last = many[many.len() - 1];
+            let rest = many[..many.len() - 1].join(", ");
+            format!("Install {rest}, or {last}")
         }
     }
 }
@@ -204,23 +268,31 @@ impl Plugin for VpnPlugin {
         let Ok(state) = self.state.lock() else {
             return Header::default();
         };
-        let Some(status) = &state.status else {
+        if state.views.is_empty() {
             return Header {
                 label: "VPN ...".into(),
                 status: Some(Status::Muted),
                 ..Default::default()
             };
-        };
-        let (label, status) = if status.warp == "Connected" {
-            ("WARP", Status::Success)
-        } else if status.openvpn == "Connected" {
-            ("OVPN", Status::Success)
-        } else if status.warp == "Connecting" || status.openvpn == "Connecting" {
-            ("VPN ...", Status::Warning)
+        }
+        let connecting = state.views.iter().any(|view| view.state == "Connecting");
+        let (label, status_color) = if let Some(title) = state
+            .views
+            .iter()
+            .find(|view| view.state == "Connected")
+            .map(|view| view.header.clone())
+        {
+            (title, Status::Success)
+        } else if connecting {
+            ("VPN ...".into(), Status::Warning)
         } else {
-            ("VPN off", Status::Muted)
+            ("VPN off".into(), Status::Muted)
         };
-        let subtext = if !state.public_ip.is_empty() {
+        let subtext = if state.footer_ip_hidden {
+            String::new()
+        } else if state.ip_hidden && !state.public_ip.is_empty() {
+            format!("IP: {}", mask_ip(&state.public_ip))
+        } else if !state.public_ip.is_empty() {
             format!("IP: {}", state.public_ip)
         } else if !state.ip_error.is_empty() {
             "IP: unavailable".into()
@@ -228,10 +300,29 @@ impl Plugin for VpnPlugin {
             "IP: checking...".into()
         };
         Header {
-            label: label.into(),
-            status: Some(status),
+            label,
+            status: Some(status_color),
             subtext,
-            subtext_value: state.public_ip.clone(),
+            subtext_value: if state.footer_ip_hidden || state.ip_hidden {
+                String::new()
+            } else {
+                state.public_ip.clone()
+            },
+            subtext_control: if state.footer_ip_hidden || state.public_ip.is_empty() {
+                None
+            } else {
+                Some(PillControl {
+                    action: "toggle_ip",
+                    icon: if state.ip_hidden { "eye-off" } else { "eye" },
+                    tooltip: if state.ip_hidden {
+                        "Show IP address"
+                    } else {
+                        "Hide IP address"
+                    }
+                    .into(),
+                    color: color::TEXT_SECONDARY,
+                })
+            },
             ..Default::default()
         }
     }
@@ -240,13 +331,20 @@ impl Plugin for VpnPlugin {
         let Ok(state) = self.state.lock() else {
             return "VPN".into();
         };
-        let Some(status) = &state.status else {
+        if state.views.is_empty() {
             return "VPN".into();
-        };
-        if !status.installed_warp && !status.installed_openvpn {
-            "No VPN installed".into()
+        }
+        if !state.views.iter().any(|view| view.installed) {
+            return "No VPN installed".into();
+        }
+        let connected = connected_titles(&state.views);
+        if !connected.is_empty() {
+            return connected.join(" · ");
+        }
+        if state.views.iter().any(|view| view.state == "Connecting") {
+            "Connecting...".into()
         } else {
-            format!("WARP: {}", humanize(&status.warp))
+            "VPN".into()
         }
     }
 
@@ -254,17 +352,21 @@ impl Plugin for VpnPlugin {
         let Ok(state) = self.state.lock() else {
             return String::new();
         };
-        let Some(status) = &state.status else {
+        if state.views.is_empty() {
             return "Checking...".into();
-        };
-        let mut subtitle = if !status.installed_warp && !status.installed_openvpn {
-            "Install WARP or OpenVPN".into()
+        }
+        let mut subtitle = if state.views.iter().any(|view| view.installed) {
+            String::new()
         } else {
-            format!("OpenVPN: {}", status.openvpn)
+            install_hint(&state.views)
         };
         if let Some((notice, at)) = &state.notice {
             if at.elapsed() < Duration::from_secs(7) {
-                subtitle = format!("{subtitle}  ·  {notice}");
+                subtitle = if subtitle.is_empty() {
+                    notice.clone()
+                } else {
+                    format!("{subtitle}  ·  {notice}")
+                };
             }
         }
         subtitle
@@ -274,14 +376,11 @@ impl Plugin for VpnPlugin {
         let Ok(state) = self.state.lock() else {
             return Status::Muted;
         };
-        let Some(status) = &state.status else {
-            return Status::Muted;
-        };
-        if !status.installed_warp && !status.installed_openvpn {
+        if state.views.is_empty() || !state.views.iter().any(|view| view.installed) {
             Status::Muted
-        } else if status.warp == "Connected" || status.openvpn == "Connected" {
+        } else if state.views.iter().any(|view| view.state == "Connected") {
             Status::Success
-        } else if status.warp == "Connecting" {
+        } else if state.views.iter().any(|view| view.state == "Connecting") {
             Status::Warning
         } else {
             Status::Muted
@@ -304,13 +403,11 @@ impl Plugin for VpnPlugin {
         ]
     }
 
-    fn primary(&mut self, _cx: &mut Context<DockView>) {
-        self.perform("toggle_profile", _cx);
-    }
+    fn primary(&mut self, _cx: &mut Context<DockView>) {}
 
     fn perform(&mut self, action: &str, cx: &mut Context<DockView>) {
         match action {
-            "refresh" => {
+            "refresh" | "refresh_profiles" => {
                 let _ = self.tx.send(VpnCommand::Refresh);
             }
             "profile_next" | "profile_prev" => {
@@ -324,29 +421,33 @@ impl Plugin for VpnPlugin {
                 }
             }
             "toggle_profile" => {
-                let Some(profile) = self.current_profile() else {
+                let Some(row) = self.current_row() else {
                     return;
                 };
-                if self.selected_connected() {
-                    if profile.is_warp {
-                        let _ = self.tx.send(VpnCommand::WarpDisconnect);
-                    } else {
-                        let _ = self.tx.send(VpnCommand::OpenVpnDisconnect);
+                let command = if self.selected_connected() {
+                    VpnCommand::Disconnect {
+                        client: row.client,
                     }
-                } else if profile.is_warp {
-                    let _ = self.tx.send(VpnCommand::WarpConnect);
                 } else {
-                    let _ = self.tx.send(VpnCommand::OpenVpnConnect(profile.name));
-                }
-            }
-            "warp_connect" => {
-                let _ = self.tx.send(VpnCommand::WarpConnect);
-            }
-            "warp_disconnect" => {
-                let _ = self.tx.send(VpnCommand::WarpDisconnect);
+                    VpnCommand::Connect {
+                        client: row.client,
+                        profile: row.profile,
+                    }
+                };
+                let _ = self.tx.send(command);
             }
             "disconnect_all" => {
                 let _ = self.tx.send(VpnCommand::DisconnectAll);
+            }
+            "toggle_ip" => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.ip_hidden = !state.ip_hidden;
+                }
+            }
+            "toggle_footer_ip" => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.footer_ip_hidden = !state.footer_ip_hidden;
+                }
             }
             "copy_ip" => {
                 if let Ok(state) = self.state.lock() {
@@ -355,58 +456,107 @@ impl Plugin for VpnPlugin {
                     }
                 }
             }
-            "refresh_profiles" => {
-                let _ = self.tx.send(VpnCommand::RefreshProfiles);
+            _ if let Some(client) = action.strip_prefix("connect:") => {
+                let _ = self.tx.send(VpnCommand::Connect {
+                    client: client.to_string(),
+                    profile: client.to_string(),
+                });
             }
-            _ => {}
+            _ if let Some(client) = action.strip_prefix("disconnect:") => {
+                let _ = self.tx.send(VpnCommand::Disconnect {
+                    client: client.to_string(),
+                });
+            }
+            _ => {
+                let _ = self.tx.send(VpnCommand::Apply(action.to_string()));
+            }
         }
     }
 
+    fn dropdown(&self, key: &str) -> Vec<MenuEntry> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state
+            .views
+            .iter()
+            .find_map(|view| {
+                view.dropdowns
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, entries)| entries.clone())
+            })
+            .unwrap_or_default()
+    }
+
     fn menu(&self) -> Vec<MenuEntry> {
-        vec![
+        let (ip_hidden, footer_hidden, client_items) = self
+            .state
+            .lock()
+            .map(|state| {
+                (
+                    state.ip_hidden,
+                    state.footer_ip_hidden,
+                    state
+                        .views
+                        .iter()
+                        .flat_map(|view| view.menu.clone())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or((false, false, Vec::new()));
+        let mut items = vec![
             MenuEntry::new("Refresh", "refresh"),
+            MenuEntry::new(
+                if ip_hidden {
+                    "Show IP address"
+                } else {
+                    "Hide IP address"
+                },
+                "toggle_ip",
+            ),
+            MenuEntry::new(
+                if footer_hidden {
+                    "Show IP in footer"
+                } else {
+                    "Hide IP from footer"
+                },
+                "toggle_footer_ip",
+            ),
             MenuEntry::separator(),
-            MenuEntry::new("WARP connect", "warp_connect"),
-            MenuEntry::new("WARP disconnect", "warp_disconnect"),
-            MenuEntry::separator(),
-            MenuEntry::new("Disconnect all", "disconnect_all"),
-        ]
+        ];
+        items.extend(client_items);
+        items.push(MenuEntry::separator());
+        items.push(MenuEntry::new("Disconnect all", "disconnect_all"));
+        items
     }
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
-        let (ip_text, profile_text, connected) = {
+        let (ip_text, profile_text, connected, controls) = {
             let Ok(state) = self.state.lock() else {
                 return gpui::div().into_any_element();
             };
             let ip_text = if !state.public_ip.is_empty() {
-                format!("Public IP: {}", state.public_ip)
+                if state.ip_hidden {
+                    format!("Public IP: {}", mask_ip(&state.public_ip))
+                } else {
+                    format!("Public IP: {}", state.public_ip)
+                }
             } else if !state.ip_error.is_empty() {
                 "Public IP lookup failed".into()
             } else {
                 "Public IP: checking...".into()
             };
-            let profile = state.profiles.get(self.selected);
-            let profile_text = profile
-                .map(|p| {
-                    if p.is_warp {
-                        "Cloudflare WARP".to_string()
-                    } else {
-                        format!("OVPN: {}", p.name)
-                    }
-                })
+            let row = state.profiles.get(self.selected);
+            let profile_text = row
+                .map(|row| row.label.clone())
                 .unwrap_or_else(|| "No profiles".into());
-            let connected = match (profile, state.status.as_ref()) {
-                (Some(profile), Some(status)) if profile.is_warp => {
-                    status.warp == "Connected"
-                }
-                (Some(profile), Some(status)) => {
-                    status.openvpn == "Connected"
-                        && !status.openvpn_profile.is_empty()
-                        && status.openvpn_profile.eq_ignore_ascii_case(&profile.name)
-                }
-                _ => false,
-            };
-            (ip_text, profile_text, connected)
+            let connected = row.is_some_and(|row| row_connected(&state.views, row));
+            let controls = row
+                .and_then(|row| state.views.iter().find(|view| view.id == row.client))
+                .map(|view| view.controls.clone())
+                .unwrap_or_default();
+            (ip_text, profile_text, connected, controls)
         };
         let profile_selector = widgets::previous_next_selector(
             cx,
@@ -423,407 +573,66 @@ impl Plugin for VpnPlugin {
             widgets::NavigationIcon::Svg("chevron-left"),
             widgets::NavigationIcon::Svg("chevron-right"),
         );
+        let mut control_row = gpui::div()
+            .w_full()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(gpui::px(6.));
+        for control in controls {
+            control_row = control_row.child(widgets::menu_button(
+                cx,
+                "vpn",
+                control.key,
+                control.label,
+            ));
+        }
+        control_row = control_row.child(widgets::text_button(
+            cx,
+            "vpn",
+            "toggle_profile",
+            if connected { "Disconnect" } else { "Connect" },
+            true,
+        ));
         gpui::div()
             .flex()
-            .items_center()
-            .gap(gpui::px(6.))
+            .flex_col()
+            .gap(gpui::px(4.))
             .pt(gpui::px(2.))
             .child(
                 gpui::div()
-                    .flex_1()
-                    .min_w(gpui::px(0.))
-                    .text_size(gpui::px(10.))
-                    .text_color(color::TEXT_SECONDARY)
-                    .child(ip_text),
+                    .flex()
+                    .items_center()
+                    .gap(gpui::px(6.))
+                    .child(
+                        gpui::div()
+                            .flex_1()
+                            .min_w(gpui::px(0.))
+                            .text_size(gpui::px(10.))
+                            .text_color(color::TEXT_SECONDARY)
+                            .child(ip_text),
+                    )
+                    .child(profile_selector),
             )
-            .child(profile_selector)
-            .child(widgets::text_button(
-                cx,
-                "vpn",
-                "toggle_profile",
-                if connected { "Disconnect" } else { "Connect" },
-                true,
-            ))
+            .child(control_row)
             .into_any_element()
     }
 
     fn detail_height(&self) -> f32 {
-        34.0
+        62.0
     }
 }
 
-fn humanize(state: &str) -> String {
-    match state {
-        "Connecting" => "Connecting...".into(),
-        "not_installed" => "not installed".into(),
-        other => other.to_string(),
-    }
-}
-
-fn hide_window(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-}
-
-fn run_process(program: &Path, args: &[&str], timeout_secs: u64) -> Result<std::process::Output, String> {
-    let mut command = Command::new(program);
-    command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    hide_window(&mut command);
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                return child.wait_with_output().map_err(|e| e.to_string());
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{} timed out", program.display()));
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-}
-
-fn find_warp_cli() -> Option<PathBuf> {
-    [
-        r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
-        r"C:\Program Files (x86)\Cloudflare\Cloudflare WARP\warp-cli.exe",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|p| p.is_file())
-}
-
-fn find_openvpn_gui() -> Option<PathBuf> {
-    [
-        r"C:\Program Files\OpenVPN\bin\openvpn-gui.exe",
-        r"C:\Program Files (x86)\OpenVPN\bin\openvpn-gui.exe",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|p| p.is_file())
-}
-
-fn run_warp(action: &str) -> Result<(), String> {
-    let cli = find_warp_cli().ok_or_else(|| "Cloudflare WARP CLI is not installed".to_string())?;
-    let output = run_process(&cli, &[action], 10)?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-            .or_else(|_e| {
-                let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if out.is_empty() {
-                    Err(format!("warp-cli {action} failed"))
-                } else {
-                    Err(out)
-                }
-            })
-    }
-}
-
-fn warp_status() -> String {
-    let Some(cli) = find_warp_cli() else {
-        return "not_installed".into();
-    };
-    if let Ok(output) = run_process(&cli, &["--json", "status"], 4) {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if !text.trim().is_empty() {
-                if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    let status = value.get("status");
-                    if let Some(Value::Object(map)) = status {
-                        if let Some(key) = map.keys().next() {
-                            return key.clone();
-                        }
-                    }
-                    if let Some(Value::String(s)) = status {
-                        if !s.is_empty() {
-                            return s.clone();
-                        }
-                    }
-                }
-            }
-        }
-    }
-    match run_process(&cli, &["status"], 4) {
-        Ok(output) => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .to_lowercase();
-            if text.contains("connected") && !text.contains("disconnected") {
-                "Connected".into()
-            } else if text.contains("connecting") {
-                "Connecting".into()
-            } else if text.contains("disconnected") {
-                "Disconnected".into()
-            } else if output.status.success() {
-                "Unknown".into()
+fn mask_ip(ip: &str) -> String {
+    ip.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                '\u{2022}'
             } else {
-                "error".into()
+                c
             }
-        }
-        Err(_) => "error".into(),
-    }
-}
-
-fn openvpn_running() -> bool {
-    let mut command = Command::new("tasklist");
-    command.args(["/FI", "IMAGENAME eq openvpn.exe", "/NH"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    hide_window(&mut command);
-    match command.output() {
-        Ok(output) => String::from_utf8_lossy(&output.stdout)
-            .to_lowercase()
-            .contains("openvpn.exe"),
-        Err(_) => false,
-    }
-}
-
-fn parse_json_object(value: &Value) -> Option<Value> {
-    match value {
-        Value::Object(_) => Some(value.clone()),
-        Value::String(s) => serde_json::from_str::<Value>(s)
-            .ok()
-            .filter(|v| v.is_object()),
-        _ => None,
-    }
-}
-
-fn read_connect_profiles() -> HashMap<String, PathBuf> {
-    let mut result = HashMap::new();
-    let Ok(appdata) = std::env::var("APPDATA") else {
-        return result;
-    };
-    let base = PathBuf::from(appdata).join("OpenVPN Connect");
-    let cfg_path = base.join("config.json");
-    let profiles_dir = base.join("profiles");
-    if !cfg_path.is_file() || !profiles_dir.is_dir() {
-        return result;
-    }
-    let Ok(root) = std::fs::read_to_string(&cfg_path).and_then(|s| {
-        serde_json::from_str::<Value>(&s).map_err(|e| std::io::Error::other(e.to_string()))
-    }) else {
-        return result;
-    };
-    let Some(persisted) = root.get("persist:root").and_then(parse_json_object) else {
-        return result;
-    };
-    let Some(status) = persisted.get("status").and_then(parse_json_object) else {
-        return result;
-    };
-    let Some(profiles) = status.get("profiles").and_then(parse_json_object) else {
-        return result;
-    };
-    if let Some(object) = profiles.as_object() {
-        for (uid, entry) in object {
-            let Some(entry) = parse_json_object(entry) else {
-                continue;
-            };
-            let ovpn_path = profiles_dir.join(format!("{uid}.ovpn"));
-            if !ovpn_path.is_file() {
-                continue;
-            }
-            let display = entry
-                .get("profileDisplayName")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    entry
-                        .get("profileName")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .unwrap_or(uid);
-            result.insert(display.trim().to_string(), ovpn_path);
-        }
-    }
-    result
-}
-
-fn discover_profiles() -> HashMap<String, PathBuf> {
-    let mut profiles = read_connect_profiles();
-    let mut candidates = vec![
-        PathBuf::from(r"C:\Program Files\OpenVPN\config"),
-        PathBuf::from(r"C:\Program Files\OpenVPN\config-auto"),
-        PathBuf::from(r"C:\Program Files (x86)\OpenVPN\config"),
-    ];
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        let home = PathBuf::from(home);
-        candidates.insert(0, home.join("OpenVPN").join("config"));
-        candidates.insert(1, home.join("Documents").join("OpenVPN").join("config"));
-    }
-    let mut seen: Vec<String> = profiles.values().map(|p| stem(p)).collect();
-    for folder in candidates {
-        collect_ovpn_files(&folder, &mut profiles, &mut seen);
-    }
-    profiles
-}
-
-fn collect_ovpn_files(
-    folder: &Path,
-    profiles: &mut HashMap<String, PathBuf>,
-    seen: &mut Vec<String>,
-) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_ovpn_files(&path, profiles, seen);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("ovpn") {
-            let name = stem(&path);
-            if !profiles.contains_key(&name) && !seen.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
-                profiles.insert(name.clone(), path);
-                seen.push(name);
-            }
-        }
-    }
-}
-
-fn stem(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn refresh_profiles(profiles_map: &mut HashMap<String, PathBuf>, state: &Arc<Mutex<VpnState>>) {
-    *profiles_map = discover_profiles();
-    let mut names: Vec<String> = profiles_map.keys().cloned().collect();
-    names.sort_by_key(|s| s.to_lowercase());
-    let mut profiles = vec![Profile {
-        is_warp: true,
-        name: "Cloudflare WARP".into(),
-    }];
-    profiles.extend(names.into_iter().map(|name| Profile {
-        is_warp: false,
-        name,
-    }));
-    if let Ok(mut state) = state.lock() {
-        state.profiles = profiles;
-    }
-}
-
-fn collect_status(profiles_map: &HashMap<String, PathBuf>) -> VpnStatus {
-    let ovpn_running = openvpn_running();
-    let active = if ovpn_running {
-        active_openvpn_profile(profiles_map)
-    } else {
-        String::new()
-    };
-    VpnStatus {
-        warp: warp_status(),
-        openvpn: if ovpn_running {
-            "Connected".into()
-        } else {
-            "Disconnected".into()
-        },
-        openvpn_profile: active,
-        installed_warp: find_warp_cli().is_some(),
-        installed_openvpn: find_openvpn_gui().is_some(),
-    }
-}
-
-fn log_is_connected(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let connected = lower.rfind("connected,success");
-    let init = lower.rfind("initialization sequence completed");
-    let exiting = lower.rfind("exiting");
-    let auth_failed = lower.rfind("auth_failed");
-    let fatal = lower.rfind("fatal error");
-    let _after = |index: usize| {
-        index > exiting.unwrap_or(0)
-            && index > auth_failed.unwrap_or(0)
-            && index > fatal.unwrap_or(0)
-    };
-    // The Python implementation uses rfind with "not found" == -1; a marker that
-    // only appears before the bad markers is still a failed connection.
-    let bad = [exiting, auth_failed, fatal].into_iter().flatten().max();
-    let good = [connected, init].into_iter().flatten().max();
-    match (good, bad) {
-        (Some(good), Some(bad)) => good > bad,
-        (Some(_), None) => true,
-        _ => false,
-    }
-}
-
-fn active_openvpn_profile(profiles_map: &HashMap<String, PathBuf>) -> String {
-    let Ok(home) = std::env::var("USERPROFILE") else {
-        return String::new();
-    };
-    let log_dir = PathBuf::from(home).join("OpenVPN").join("log");
-    let Ok(entries) = std::fs::read_dir(&log_dir) else {
-        return String::new();
-    };
-    let mut logs: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("log"))
-        .filter_map(|p| {
-            let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
-            Some((modified, p))
         })
-        .collect();
-    logs.sort_by(|a, b| b.0.cmp(&a.0));
-    if logs.is_empty() {
-        return String::new();
-    }
-    let mut chosen = None;
-    for (_, log) in &logs {
-        if let Ok(text) = std::fs::read_to_string(log) {
-            if log_is_connected(&text) {
-                chosen = Some(log.clone());
-                break;
-            }
-        }
-    }
-    let chosen = chosen.unwrap_or_else(|| logs[0].1.clone());
-    let config_name = stem(&chosen);
-    for (display, path) in profiles_map {
-        if stem(path).eq_ignore_ascii_case(&config_name) {
-            return display.clone();
-        }
-    }
-    config_name
-}
-
-fn openvpn_connect(profile: &str, profiles_map: &HashMap<String, PathBuf>) -> Result<(), String> {
-    let exe = find_openvpn_gui().ok_or_else(|| "OpenVPN GUI is not installed".to_string())?;
-    let _ = openvpn_disconnect_all();
-    let arg = profiles_map
-        .get(profile)
-        .and_then(|p| p.file_name())
-        .and_then(|name| name.to_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{profile}.ovpn"));
-    let mut command = Command::new(exe);
-    command.args(["--connect", &arg]);
-    hide_window(&mut command);
-    command.spawn().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn openvpn_disconnect_all() -> Result<(), String> {
-    let gui = find_openvpn_gui().ok_or_else(|| "OpenVPN GUI is not installed".to_string())?;
-    let output = run_process(&gui, &["--command", "disconnect_all"], 3)?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err("OpenVPN disconnect failed".into())
-    }
+        .collect()
 }
 
 fn fetch_public_ip() -> (String, String) {

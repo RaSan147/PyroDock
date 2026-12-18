@@ -2,9 +2,18 @@ pub mod currency;
 pub mod display;
 pub mod gpu;
 mod gpu_adapters;
+mod gpu_adl;
+mod gpu_intel;
+mod gpu_nvml;
+mod gpu_probe;
 pub mod obs;
 pub mod system;
 pub mod vpn;
+mod vpn_client;
+mod vpn_nord;
+mod vpn_openvpn;
+mod vpn_process;
+mod vpn_warp;
 
 use std::cell::RefCell;
 use std::rc::Rc;

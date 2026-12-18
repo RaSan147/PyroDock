@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context};
 
-use super::gpu_adapters::Adapters;
+use super::gpu_adapters::{AdapterSample, Adapters};
+use super::gpu_adl::AmdGpus;
+use super::gpu_intel::IntelGpus;
+use super::gpu_nvml::NvmlProbe;
+use super::gpu_probe::{GpuProbe, ProbeReading, find_reading, merge_probe};
 
 use crate::config::Config;
 use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status, rjust_figure};
@@ -81,9 +85,9 @@ impl GpuPlugin {
         let join = thread::Builder::new()
             .name("gpu-monitor".into())
             .spawn(move || {
-                let nvml = nvml_wrapper::Nvml::init().ok();
+                let mut probes = open_probes();
                 let mut adapters = Adapters::new();
-                if nvml.is_none() && adapters.is_none() {
+                if probes.is_empty() && adapters.is_none() {
                     if let Ok(mut state) = thread_state.lock() {
                         state.available = false;
                     }
@@ -102,28 +106,22 @@ impl GpuPlugin {
                     if thread_stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let mut devices = Vec::new();
-                    if let Some(adapters) = adapters.as_mut() {
-                        let nvml_devices =
-                            nvml.as_ref().map(read_nvml_snapshots).unwrap_or_default();
-                        for adapter in adapters.sample() {
-                            let temperature_c = nvml_devices
-                                .iter()
-                                .find(|device| names_match(&adapter.name, &device.name))
-                                .and_then(|device| device.temperature_c);
-                            devices.push(GpuSnap {
-                                name: adapter.name,
-                                vram_used_mb: adapter.vram_used / 1024 / 1024,
-                                vram_total_mb: adapter.vram_total / 1024 / 1024,
-                                gpu_percent: adapter.usage_percent.round() as u32,
-                                temperature_c,
-                            });
-                        }
-                    }
+                    let readings = probes
+                        .iter_mut()
+                        .flat_map(|probe| probe.sample())
+                        .collect::<Vec<_>>();
+                    let mut devices = adapters
+                        .as_mut()
+                        .map(|adapters| {
+                            adapters
+                                .sample()
+                                .into_iter()
+                                .map(|adapter| snap_from_adapter(adapter, &readings))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     if devices.is_empty() {
-                        if let Some(nvml) = nvml.as_ref() {
-                            devices = read_nvml_snapshots(nvml);
-                        }
+                        devices = readings.into_iter().map(snap_from_probe).collect();
                     }
                     let mode = thread_state
                         .lock()
@@ -225,32 +223,52 @@ impl GpuPlugin {
     }
 }
 
-fn names_match(left: &str, right: &str) -> bool {
-    let left = left.to_ascii_lowercase();
-    let right = right.to_ascii_lowercase();
-    !left.is_empty() && !right.is_empty() && (left.contains(&right) || right.contains(&left))
+fn open_probes() -> Vec<Box<dyn GpuProbe>> {
+    let mut probes = Vec::new();
+    add_probe(&mut probes, NvmlProbe::open());
+    add_probe(&mut probes, AmdGpus::open());
+    add_probe(&mut probes, IntelGpus::open());
+    probes
 }
 
-fn read_nvml_snapshots(nvml: &nvml_wrapper::Nvml) -> Vec<GpuSnap> {
-    let count = nvml.device_count().unwrap_or(0);
-    (0..count)
-        .filter_map(|i| {
-            let device = nvml.device_by_index(i).ok()?;
-            let memory = device.memory_info().ok();
-            let util = device.utilization_rates().ok();
-            let name = device.name().unwrap_or_else(|_| format!("GPU {i}"));
-            let temperature_c = device
-                .temperature(nvml_wrapper::enum_wrappers::device::TemperatureSensor::Gpu)
-                .ok();
-            Some(GpuSnap {
-                name,
-                vram_used_mb: memory.as_ref().map(|m| m.used / 1024 / 1024).unwrap_or(0),
-                vram_total_mb: memory.as_ref().map(|m| m.total / 1024 / 1024).unwrap_or(0),
-                gpu_percent: util.as_ref().map(|u| u.gpu).unwrap_or(0),
-                temperature_c,
-            })
-        })
-        .collect()
+fn add_probe(probes: &mut Vec<Box<dyn GpuProbe>>, probe: Option<impl GpuProbe + 'static>) {
+    if let Some(probe) = probe {
+        probes.push(Box::new(probe));
+    }
+}
+
+fn snap_from_adapter(adapter: AdapterSample, readings: &[ProbeReading]) -> GpuSnap {
+    let probe = find_reading(
+        readings,
+        &adapter.name,
+        adapter.bus,
+        adapter.device,
+        adapter.function,
+    );
+    let (vram_used, vram_total, usage, temperature_c) = merge_probe(
+        adapter.vram_used,
+        adapter.vram_total,
+        adapter.usage_percent.round() as u32,
+        probe,
+    );
+    GpuSnap {
+        name: adapter.name,
+        vram_used_mb: vram_used / 1024 / 1024,
+        vram_total_mb: vram_total / 1024 / 1024,
+        gpu_percent: usage,
+        temperature_c,
+    }
+}
+
+fn snap_from_probe(reading: ProbeReading) -> GpuSnap {
+    let (vram_used, vram_total, usage, temperature_c) = merge_probe(0, 0, 0, Some(&reading));
+    GpuSnap {
+        name: reading.name,
+        vram_used_mb: vram_used / 1024 / 1024,
+        vram_total_mb: vram_total / 1024 / 1024,
+        gpu_percent: usage,
+        temperature_c,
+    }
 }
 
 fn selected_values(state: &GpuState) -> (f32, f32) {
@@ -449,11 +467,7 @@ impl Plugin for GpuPlugin {
     }
 
     fn actions(&self) -> Vec<ActionSpec> {
-        vec![ActionSpec::enabled(
-            "cycle",
-            "chevron-right",
-            "Next GPU",
-        )]
+        vec![ActionSpec::enabled("cycle", "chevron-right", "Next GPU")]
     }
 
     fn primary(&mut self, _cx: &mut Context<DockView>) {

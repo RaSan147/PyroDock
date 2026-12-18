@@ -166,6 +166,7 @@ class DockWindow(QWidget):
     def _refresh_pills(self) -> None:
         subtext = ""
         subtext_value = ""
+        subtext_control = None
         currency_text = ""
         currency_value = ""
         network_rates: tuple[str, str] | None = None
@@ -176,11 +177,13 @@ class DockWindow(QWidget):
                 continue
             label, status = plugin.header_text()
             pill.update_state(label, status)
+            pill.set_controls(plugin.header_controls())
             pill.setVisible(bool(label) and self._pill_enabled(plugin.id))
             if not subtext:
                 subtext = plugin.header_subtext()
                 if subtext:
                     subtext_value = plugin.header_subtext_value()
+                    subtext_control = plugin.header_subtext_control()
             current_currency = plugin.header_currency()
             if current_currency:
                 currency_text = current_currency
@@ -192,6 +195,7 @@ class DockWindow(QWidget):
             if current_temperature is not None:
                 temperature = current_temperature
         self._header.set_ip(subtext, subtext_value)
+        self._header.set_ip_control(subtext_control)
         self._header.set_temperature(temperature)
         self._header.set_network_rates(network_rates)
         self._header.set_currency(currency_text, currency_value)
@@ -235,6 +239,8 @@ class DockWindow(QWidget):
         self._expand(animated=True, force_resize=True)
 
     def _on_pill_menu(self, plugin: Plugin) -> None:
+        if plugin.on_pill_context():
+            return
         menu = plugin.menu()
         if menu is not None:
             menu.exec(self.cursor().pos())

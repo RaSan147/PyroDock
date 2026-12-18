@@ -21,6 +21,16 @@ def find_warp_cli() -> str | None:
     return None
 
 
+def find_nordvpn() -> str | None:
+    for p in (
+        r"C:\Program Files\NordVPN\NordVPN.exe",
+        r"C:\Program Files (x86)\NordVPN\NordVPN.exe",
+    ):
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def find_openvpn_gui() -> str | None:
     for p in (
         r"C:\Program Files\OpenVPN\bin\openvpn-gui.exe",
@@ -29,6 +39,23 @@ def find_openvpn_gui() -> str | None:
         if os.path.exists(p):
             return p
     return None
+
+
+# Group names accepted by `NordVPN.exe -c -g`. The Windows CLI cannot list them.
+NORD_COUNTRIES = (
+    "Albania", "Argentina", "Australia", "Austria", "Belgium",
+    "Bosnia and Herzegovina", "Brazil", "Bulgaria", "Canada", "Chile",
+    "Colombia", "Costa Rica", "Croatia", "Cyprus", "Czech Republic",
+    "Denmark", "Estonia", "Finland", "France", "Georgia", "Germany",
+    "Greece", "Hong Kong", "Hungary", "Iceland", "Indonesia", "Ireland",
+    "Israel", "Italy", "Japan", "Latvia", "Lithuania", "Luxembourg",
+    "Malaysia", "Mexico", "Moldova", "Netherlands", "New Zealand",
+    "North Macedonia", "Norway", "Poland", "Portugal", "Romania",
+    "Serbia", "Singapore", "Slovakia", "Slovenia", "South Africa",
+    "South Korea", "Spain", "Sweden", "Switzerland", "Taiwan", "Thailand",
+    "Turkey", "Ukraine", "United Arab Emirates", "United Kingdom",
+    "United States", "Vietnam",
+)
 
 
 class VpnController:
@@ -77,17 +104,65 @@ class VpnController:
             "warp": self._warp_status(),
             "openvpn": "Connected" if ovpn_running else "Disconnected",
             "openvpn_profile": self._active_openvpn_profile() if ovpn_running else "",
+            "nord": self._nord_status(),
             "installed": {
                 "warp": find_warp_cli() is not None,
                 "openvpn": find_openvpn_gui() is not None,
+                "nord": find_nordvpn() is not None,
             },
         }
 
     def warp_connect(self) -> None:
+        self.disconnect_all()
         self._run_warp("connect")
 
     def warp_disconnect(self) -> None:
         self._run_warp("disconnect")
+
+    def nord_connect(self, country: str = "", server: str = "") -> None:
+        self.disconnect_all()
+        server = server.strip()
+        country = country.strip()
+        if server and server.casefold() not in {"any", "any server"}:
+            self._run_nord("-c", "-n", server)
+        elif country and country.casefold() != "recommended":
+            self._run_nord("-c", "-g", country)
+        else:
+            self._run_nord("-c")
+
+    def nord_countries(self) -> list[tuple[str, int]]:
+        response = requests.get(
+            "https://api.nordvpn.com/v1/servers/countries", timeout=15
+        )
+        response.raise_for_status()
+        rows: list[tuple[str, int]] = []
+        for item in response.json():
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if not item.get("serverCount"):
+                continue
+            rows.append((name.strip(), int(item["id"])))
+        rows.sort(key=lambda row: row[0].casefold())
+        return rows
+
+    def nord_servers(self, country_id: int) -> list[str]:
+        response = requests.get(
+            "https://api.nordvpn.com/v1/servers",
+            params={"filters[country_id]": country_id, "limit": 5000},
+            timeout=20,
+        )
+        response.raise_for_status()
+        names = [
+            item["name"].strip()
+            for item in response.json()
+            if isinstance(item.get("name"), str) and item["name"].strip()
+        ]
+        names.sort(key=str.casefold)
+        return names
+
+    def nord_disconnect(self) -> None:
+        self._run_nord("-d")
 
     @staticmethod
     def _run_warp(action: str) -> None:
@@ -106,6 +181,43 @@ class VpnController:
             raise RuntimeError(
                 detail or f"warp-cli {action} failed with code {result.returncode}"
             )
+
+    def _nord_status(self) -> str:
+        if find_nordvpn() is None:
+            return "not_installed"
+        try:
+            result = subprocess.run(
+                ["netsh", "interface", "show", "interface", "name=NordLynx"],
+                timeout=4,
+                capture_output=True,
+                text=True,
+                creationflags=NO_WINDOW,
+            )
+        except Exception:
+            return "error"
+        text = f"{result.stdout}\n{result.stderr}".lower()
+        if "connect state:" not in text:
+            return "Disconnected"
+        state = text.split("connect state:", 1)[1].splitlines()[0].strip()
+        return "Connected" if state == "connected" else "Disconnected"
+
+    def _run_nord(self, *args: str) -> None:
+        cli = find_nordvpn()
+        if cli is None:
+            raise RuntimeError("NordVPN is not installed")
+        result = subprocess.run(
+            [cli, *args],
+            timeout=20,
+            capture_output=True,
+            text=True,
+            creationflags=NO_WINDOW,
+        )
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise RuntimeError(
+                detail or f"NordVPN {' '.join(args)} failed with code {result.returncode}"
+            )
+
 
     @staticmethod
     def _parse_json_obj(val) -> dict | None:
@@ -219,8 +331,14 @@ class VpnController:
         )
 
     def disconnect_all(self) -> None:
-        self.warp_disconnect()
-        self.openvpn_disconnect_all()
+        errors: list[str] = []
+        for action in (self.warp_disconnect, self.nord_disconnect, self.openvpn_disconnect_all):
+            try:
+                action()
+            except Exception as exc:
+                errors.append(str(exc))
+        if errors and len(errors) == 3:
+            raise RuntimeError("; ".join(errors))
 
     def _warp_status(self) -> str:
         cli = find_warp_cli()
