@@ -1,3 +1,4 @@
+pub mod battery;
 pub mod currency;
 pub mod display;
 pub mod gpu;
@@ -30,6 +31,7 @@ pub fn all(
     obs_key_focus: FocusHandle,
 ) -> Vec<Box<dyn Plugin>> {
     let mut plugins: Vec<Box<dyn Plugin>> = vec![
+        Box::new(battery::BatteryPlugin::new()),
         Box::new(vpn::VpnPlugin::new()),
         Box::new(gpu::GpuPlugin::new(config.clone())),
         Box::new(system::SystemPlugin::new()),

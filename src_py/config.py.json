@@ -1,0 +1,18 @@
+{
+  "window": {
+    "geometry": [
+      1586,
+      323,
+      533,
+      733
+    ]
+  },
+  "gpu": {
+    "mode": "merged"
+  },
+  "expanded": {
+    "false": "window",
+    "true": "window",
+    "false": "window"
+  }
+}

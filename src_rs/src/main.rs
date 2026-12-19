@@ -5,6 +5,9 @@
 
 mod chrome;
 mod config;
+mod diagnostics;
+mod battery_history;
+mod hid_util;
 mod hotkeys;
 mod icons;
 mod plugin;
@@ -15,6 +18,7 @@ mod window;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +51,36 @@ fn main() {
     ));
 
     let config = Rc::new(RefCell::new(Config::load(Config::default_path())));
+
+    // Apply theme/font overrides from config
+    let mut color_overrides = HashMap::new();
+    let mut font_overrides = HashMap::new();
+    let mut size_overrides = HashMap::new();
+    if let Some(colors) = config.borrow().get(&["theme", "colors"]).and_then(|v| v.as_object()) {
+        for (key, value) in colors {
+            if let Some(s) = value.as_str() {
+                if let Some(rgba) = parse_hex_color(s) {
+                    color_overrides.insert(key.clone(), rgba);
+                }
+            }
+        }
+    }
+    if let Some(fonts) = config.borrow().get(&["theme", "fonts"]).and_then(|v| v.as_object()) {
+        for (key, value) in fonts {
+            if let Some(s) = value.as_str() {
+                font_overrides.insert(key.clone(), s.to_string());
+            }
+        }
+    }
+    if let Some(sizes) = config.borrow().get(&["theme", "sizes"]).and_then(|v| v.as_object()) {
+        for (key, value) in sizes {
+            if let Some(f) = value.as_f64() {
+                size_overrides.insert(key.clone(), f as f32);
+            }
+        }
+    }
+    theme::set_config_overrides(color_overrides, font_overrides, size_overrides);
+
     let hotkey_queue = Arc::new(Mutex::new(Vec::new()));
     hotkeys::spawn(Arc::clone(&hotkey_queue));
 
@@ -135,4 +169,25 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+fn parse_hex_color(s: &str) -> Option<gpui::Rgba> {
+    let s = s.trim_start_matches('#');
+    if s.len() != 6 && s.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    let a = if s.len() == 8 {
+        u8::from_str_radix(&s[6..8], 16).ok()?
+    } else {
+        0xff
+    };
+    Some(gpui::Rgba {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: a as f32 / 255.0,
+    })
 }

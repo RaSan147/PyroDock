@@ -4325,6 +4325,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows 0.101.0",
+ "windows-sys 0.59.0",
  "winres",
 ]
 

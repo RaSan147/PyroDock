@@ -423,19 +423,19 @@ pub fn text_field(
             let empty = draft.is_empty();
             let display = if empty { placeholder } else { draft.clone() };
             let text_color = if empty {
-                color::TEXT_MUTED
+                color::TEXT_MUTED()
             } else {
-                color::TEXT_PRIMARY
+                color::TEXT_PRIMARY()
             };
             // Do not rely on the inherited window text style here: canvas painting has
             // its own style stack, which otherwise falls back to a much larger default font.
-            let font_size = font::SUBTITLE_SIZE;
+            let font_size = font::SUBTITLE_SIZE();
             let line_height = px(14.0);
             let run = TextRun {
                 len: display.len(),
                 font: gpui::Font {
-                    weight: font::PILL_WEIGHT,
-                    ..gpui::font(font::PILL_FAMILY)
+                    weight: font::PILL_WEIGHT(),
+                    ..gpui::font(font::PILL_FAMILY())
                 },
                 color: text_color.into(),
                 background_color: None,
@@ -475,7 +475,7 @@ pub fn text_field(
                         point(caret_x, top + px(1.)),
                         size(px(1.5), line_height - px(2.)),
                     ),
-                    color::ACCENT,
+                    color::ACCENT(),
                 ));
             }
             inner.borrow_mut().last_line = Some(line);
@@ -547,7 +547,7 @@ pub fn text_field(
     )
     .size_full()
     .text_size(px(10.5))
-    .font_family(font::PILL_FAMILY);
+    .font_family(font::PILL_FAMILY());
     div()
         .id(element_id)
         .h(px(24.))
@@ -555,11 +555,11 @@ pub fn text_field(
         .px(px(6.))
         .rounded(px(6.))
         .border_1()
-        .border_color(color::ACTION_BORDER)
-        .bg(color::BTN_BG)
+        .border_color(color::ACTION_BORDER())
+        .bg(color::BTN_BG())
         .cursor(CursorStyle::IBeam)
         .track_focus(&focus)
-        .focus(|style| style.border_color(color::ACCENT))
+        .focus(|style| style.border_color(color::ACCENT()))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
             this.plugin_key_input(plugin_id, event, cx);
         }))
@@ -573,9 +573,9 @@ pub fn icon_box(icon: &str, tint: Rgba) -> Div {
         .items_center()
         .justify_center()
         .rounded(radius::ICONBOX)
-        .bg(color::ICON_BOX_BG)
+        .bg(color::ICON_BOX_BG())
         .border_1()
-        .border_color(color::ICON_BOX_BORDER)
+        .border_color(color::ICON_BOX_BORDER())
         .child(svg().path(icon_path(icon)).size(px(15.)).text_color(tint))
 }
 
@@ -587,9 +587,9 @@ pub fn tile_card() -> Div {
         .px(px(8.))
         .py(px(5.))
         .rounded(radius::TILE)
-        .bg(color::TILE_BG)
+        .bg(color::TILE_BG())
         .border_1()
-        .border_color(color::TILE_BORDER)
+        .border_color(color::TILE_BORDER())
 }
 
 pub struct TextTooltip(pub SharedString);
@@ -600,12 +600,12 @@ impl Render for TextTooltip {
             .px(px(8.))
             .py(px(4.))
             .rounded(radius::MENUITEM)
-            .bg(color::MENU_BG)
+            .bg(color::MENU_BG())
             .border_1()
-            .border_color(color::MENU_BORDER)
-            .font_family(font::FAMILY)
-            .text_size(font::MENU_SIZE)
-            .text_color(color::TEXT_PRIMARY)
+            .border_color(color::MENU_BORDER())
+            .font_family(font::FAMILY())
+            .text_size(font::MENU_SIZE())
+            .text_color(color::TEXT_PRIMARY())
             .child(self.0.clone())
     }
 }
@@ -627,28 +627,28 @@ pub fn action_button(
         .items_center()
         .justify_center()
         .rounded(radius::BTN)
-        .bg(color::BTN_BG)
+        .bg(color::BTN_BG())
         .border_1()
-        .border_color(color::ACTION_BORDER)
+        .border_color(color::ACTION_BORDER())
         .cursor_pointer()
         .child(
             svg()
                 .path(icon_path(icon))
                 .size(px(14.))
                 .text_color(if enabled {
-                    color::TEXT_SECONDARY
+                    color::TEXT_SECONDARY()
                 } else {
-                    color::TEXT_MUTED
+                    color::TEXT_MUTED()
                 }),
         );
     if enabled {
         button = button
             .hover(|style| {
                 style
-                    .bg(color::BTN_BG_HOVER)
-                    .border_color(color::BTN_BORDER_HOVER)
+                    .bg(color::BTN_BG_HOVER())
+                    .border_color(color::BTN_BORDER_HOVER())
             })
-            .active(|style| style.bg(color::BTN_BG_PRESS))
+            .active(|style| style.bg(color::BTN_BG_PRESS()))
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 cx.stop_propagation();
                 this.plugin_action(plugin_id, action, cx);
@@ -682,21 +682,21 @@ pub fn text_button(
         .items_center()
         .justify_center()
         .rounded(radius::BTN)
-        .bg(color::BTN_BG)
+        .bg(color::BTN_BG())
         .border_1()
-        .border_color(color::ACTION_BORDER)
+        .border_color(color::ACTION_BORDER())
         .text_size(px(11.))
-        .text_color(color::TEXT_PRIMARY)
+        .text_color(color::TEXT_PRIMARY())
         .cursor_pointer()
         .child(label);
     if enabled {
         button = button
             .hover(|style| {
                 style
-                    .bg(color::BTN_BG_HOVER)
-                    .border_color(color::BTN_BORDER_HOVER)
+                    .bg(color::BTN_BG_HOVER())
+                    .border_color(color::BTN_BORDER_HOVER())
             })
-            .active(|style| style.bg(color::BTN_BG_PRESS))
+            .active(|style| style.bg(color::BTN_BG_PRESS()))
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 cx.stop_propagation();
                 this.plugin_action(plugin_id, action, cx);
@@ -766,18 +766,18 @@ pub fn menu_button(
         .items_center()
         .justify_center()
         .rounded(radius::BTN)
-        .bg(color::BTN_BG)
+        .bg(color::BTN_BG())
         .border_1()
-        .border_color(color::ACTION_BORDER)
+        .border_color(color::ACTION_BORDER())
         .text_size(px(11.))
-        .text_color(color::TEXT_PRIMARY)
+        .text_color(color::TEXT_PRIMARY())
         .cursor_pointer()
         .hover(|style| {
             style
-                .bg(color::BTN_BG_HOVER)
-                .border_color(color::BTN_BORDER_HOVER)
+                .bg(color::BTN_BG_HOVER())
+                .border_color(color::BTN_BORDER_HOVER())
         })
-        .active(|style| style.bg(color::BTN_BG_PRESS))
+        .active(|style| style.bg(color::BTN_BG_PRESS()))
         .child(label)
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -823,7 +823,7 @@ pub fn chart(series: Vec<ChartSeries>, height: f32) -> AnyElement {
                         let y = bottom - px(height * fraction);
                         window.paint_quad(fill(
                             Bounds::new(point(left, y), size(px(width.max(1.0)), px(1.))),
-                            color::GRID_LINE,
+                            color::GRID_LINE(),
                         ));
                     }
                     for series in series.iter() {
@@ -938,7 +938,7 @@ pub fn chart_panel<const N: usize>(
                 .child(
                     div()
                         .text_size(px(9.))
-                        .text_color(color::TEXT_MUTED)
+                        .text_color(color::TEXT_MUTED())
                         .child(scale_label.into()),
                 ),
         )
@@ -969,7 +969,7 @@ pub fn slider(
                 window.paint_quad(quad(
                     track,
                     px(2.),
-                    color::BTN_BG_HOVER,
+                    color::BTN_BG_HOVER(),
                     px(0.),
                     transparent_black(),
                     Default::default(),
@@ -980,7 +980,7 @@ pub fn slider(
                     window.paint_quad(quad(
                         Bounds::new(track.origin, size(fill_width, track_height)),
                         px(2.),
-                        color::ACCENT,
+                        color::ACCENT(),
                         px(0.),
                         transparent_black(),
                         Default::default(),
@@ -993,7 +993,7 @@ pub fn slider(
                     window.paint_quad(quad(
                         Bounds::new(point(handle_x - px(5.), handle_top), size(px(10.), px(10.))),
                         px(5.),
-                        color::TEXT_PRIMARY,
+                        color::TEXT_PRIMARY(),
                         px(0.),
                         transparent_black(),
                         Default::default(),

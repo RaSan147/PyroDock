@@ -13,10 +13,10 @@ pub enum Status {
 impl Status {
     pub fn color(self) -> Rgba {
         match self {
-            Status::Muted => color::TEXT_MUTED,
-            Status::Success => color::SUCCESS,
-            Status::Warning => color::WARNING,
-            Status::Danger => color::DANGER,
+            Status::Muted => color::TEXT_MUTED(),
+            Status::Success => color::SUCCESS(),
+            Status::Warning => color::WARNING(),
+            Status::Danger => color::DANGER(),
         }
     }
 }

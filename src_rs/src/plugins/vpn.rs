@@ -320,7 +320,7 @@ impl Plugin for VpnPlugin {
                         "Hide IP address"
                     }
                     .into(),
-                    color: color::TEXT_SECONDARY,
+                    color: color::TEXT_SECONDARY(),
                 })
             },
             ..Default::default()
@@ -567,7 +567,7 @@ impl Plugin for VpnPlugin {
                 .max_w(gpui::px(150.))
                 .overflow_hidden()
                 .text_size(gpui::px(10.))
-                .text_color(color::TEXT_PRIMARY)
+                .text_color(color::TEXT_PRIMARY())
                 .child(profile_text)
                 .into_any_element(),
             widgets::NavigationIcon::Svg("chevron-left"),
@@ -609,7 +609,7 @@ impl Plugin for VpnPlugin {
                             .flex_1()
                             .min_w(gpui::px(0.))
                             .text_size(gpui::px(10.))
-                            .text_color(color::TEXT_SECONDARY)
+                            .text_color(color::TEXT_SECONDARY())
                             .child(ip_text),
                     )
                     .child(profile_selector),

@@ -48,6 +48,10 @@ class Config:
     def scoped(self, scope: str) -> "ScopedConfig":
         return ScopedConfig(self, scope)
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
 
 class ScopedConfig:
     """Config view namespaced under one key - what plugins get."""
@@ -61,3 +65,7 @@ class ScopedConfig:
 
     def set(self, key: str, value) -> None:
         self._parent.set(value, self._scope, key)
+
+    @property
+    def path(self) -> Path:
+        return self._parent.path
