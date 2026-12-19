@@ -47,6 +47,36 @@ pub fn probe<T>(f: impl FnOnce() -> Vec<T>) -> Vec<T> {
     f()
 }
 
+pub fn probe_named<T>(_provider: &'static str, f: impl FnOnce() -> Vec<T>) -> Vec<T> {
+    f()
+}
+
+pub fn interface_name(path: &str) -> String {
+    let lower = path.to_ascii_lowercase();
+    let device = lower.split('#').nth(1).unwrap_or(&lower);
+    let mut parts: Vec<&str> = device
+        .split('&')
+        .filter(|component| {
+            component
+                .strip_prefix("mi_")
+                .or_else(|| component.strip_prefix("col"))
+                .is_some_and(|tail| {
+                    tail.len() == 2 && tail.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        })
+        .collect();
+    if lower.starts_with(r"\?\bth") || lower.contains("00001124") || lower.contains("00001812") {
+        parts.push("bt");
+    }
+    if parts.is_empty() {
+        "-".to_owned()
+    } else {
+        parts.join("&")
+    }
+}
+
+pub fn protocol_result(_path: &[u16], _describe: impl FnOnce() -> String) {}
+
 pub struct Diagnostics;
 
 impl Diagnostics {

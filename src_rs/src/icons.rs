@@ -10,6 +10,10 @@ pub fn icon_path(name: &str) -> &'static str {
         let mut m = std::collections::HashMap::new();
         m.insert("gpu", "icons/gpu.svg");
         m.insert("activity", "icons/activity.svg");
+        m.insert("battery", "icons/battery.svg");
+        m.insert("battery-low", "icons/battery-low.svg");
+        m.insert("battery-charging", "icons/battery-charging.svg");
+        m.insert("battery-full", "icons/battery-full.svg");
         m.insert("globe", "icons/globe.svg");
         m.insert("broadcast", "icons/broadcast.svg");
         m.insert("shield", "icons/shield.svg");
@@ -69,6 +73,18 @@ fn svg(path: &str) -> Option<String> {
             r#"<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h2v2H6zM10 9h2v2h-2zM14 9h2v2h-2zM6 13h2v2H6zM10 13h2v2h-2zM14 13h2v2h-2z"/>"#
         ),
         "activity" => icon!(r#"<path d="M3 12h4l3-8 4 16 3-8h4"/>"#),
+        "battery" => icon!(
+            r#"<rect x="3" y="7" width="15" height="10" rx="1"/><path d="M18 11h2M18 13h2M18 15h2M18 9h2"/>"#
+        ),
+        "battery-low" => icon!(
+            r#"<rect x="3" y="7" width="15" height="10" rx="1"/><path d="M18 11h2M18 13h2"/><path d="M12 12h3v2h-3z" fill="currentColor" stroke="none"/>"#
+        ),
+        "battery-charging" => icon!(
+            r#"<rect x="3" y="7" width="15" height="10" rx="1"/><path d="M18 11h2M18 13h2M18 15h2M18 9h2"/><path d="M11 15l-2-3h4l-2-3M12 9v6"/>"#
+        ),
+        "battery-full" => icon!(
+            r#"<rect x="3" y="7" width="15" height="10" rx="1"/><path d="M18 11h2M18 13h2M18 15h2M18 9h2"/><path d="M8 11h8v2H8z" fill="currentColor" stroke="none"/>"#
+        ),
         "globe" => icon!(
             r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>"#
         ),

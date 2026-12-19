@@ -6,10 +6,12 @@
 mod chrome;
 mod config;
 mod diagnostics;
-mod battery_history;
+#[path = "battery_history.rs"]
+mod history;
 mod hid_util;
 mod hotkeys;
 mod icons;
+mod model;
 mod plugin;
 mod plugins;
 mod theme;

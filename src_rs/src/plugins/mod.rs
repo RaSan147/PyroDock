@@ -1,4 +1,5 @@
 pub mod battery;
+pub mod battray_providers;
 pub mod currency;
 pub mod display;
 pub mod gpu;
