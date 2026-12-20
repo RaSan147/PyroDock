@@ -611,7 +611,9 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
             g.connected = true;
         }
 
-        if !g.connected && !g.explicitly_disconnected {
+        // Only include Bluetooth devices that are presently connected. A device that was
+        // paired or disconnected earlier has no place in the list.
+        if !g.connected {
             continue;
         }
 

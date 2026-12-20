@@ -28,6 +28,21 @@ impl DeviceKind {
         }
     }
 
+    /// Icon name used for the device's card avatar.
+    pub fn icon(self) -> &'static str {
+        match self {
+            DeviceKind::Mouse => "mouse",
+            DeviceKind::Headset => "headset",
+            DeviceKind::Gamepad => "gamepad",
+            DeviceKind::Keyboard => "keyboard",
+            DeviceKind::Speaker => "speaker",
+            DeviceKind::Phone => "phone",
+            DeviceKind::Bluetooth => "bluetooth",
+            DeviceKind::Laptop => "laptop",
+            DeviceKind::Ups => "ups",
+        }
+    }
+
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "mouse" => Some(DeviceKind::Mouse),

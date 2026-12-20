@@ -23,14 +23,16 @@ pub mod vendor_gamepads;
 pub mod wake_events;
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::Instant;
 
 use crate::diagnostics;
 use crate::hid_util::{enumerate_hid_devices, physical_id_hash, poll_stopped};
 use crate::history::BatteryHistory;
-use crate::model::{ChargeStatus, ConnectionType, DeviceBattery};
+use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 use std::collections::HashSet;
+use tokio::task::spawn_blocking;
 
 /// No-op pause check: the simplified poller does not support per-device pausing.
 pub(crate) fn paused_hid(_blocked: &HashSet<&str>, _key: &str) -> bool {
@@ -125,6 +127,47 @@ fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBatter
     by_id.into_values().collect()
 }
 
+/// Secondary dedup: the same physical peripheral can surface under several ids
+/// (e.g. a Logitech keyboard both as a Bluetooth device and as a receiver slot,
+/// or two HID collections that share no container id). Merge devices that share
+/// a normalized name and kind into one card, keeping the most representative
+/// reading so the same MX Keys S never shows twice.
+fn deduplicate_by_name(devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
+    let mut by_key: HashMap<(String, DeviceKind), DeviceBattery> = HashMap::new();
+    for dev in devices {
+        let key = (normalize_device_name(&dev.name), dev.kind);
+        let is_better = |cur: &DeviceBattery, cand: &DeviceBattery| -> bool {
+            let cur_active = u8::from(!cur.is_inactive());
+            let cand_active = u8::from(!cand.is_inactive());
+            if cand_active != cur_active {
+                return cand_active > cur_active;
+            }
+            let cur_pct = u8::from(cur.percent.is_some());
+            let cand_pct = u8::from(cand.percent.is_some());
+            if cand_pct != cur_pct {
+                return cand_pct > cur_pct;
+            }
+            // Prefer a known charging status (Discharging/Charging/Full) over
+            // Unknown, so a Logitech HID++ reading wins over a generic
+            // standard_hid reading for the same device.
+            let cur_known = u8::from(!matches!(cur.status, ChargeStatus::Unknown));
+            let cand_known = u8::from(!matches!(cand.status, ChargeStatus::Unknown));
+            if cur_known != cand_known {
+                return cand_known > cur_known;
+            }
+            cand.last_seen > cur.last_seen
+        };
+        if let Some(cur) = by_key.get_mut(&key) {
+            if is_better(cur, &dev) {
+                *cur = dev;
+            }
+        } else {
+            by_key.insert(key, dev);
+        }
+    }
+    by_key.into_values().collect()
+}
+
 pub(crate) fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
     let mut legacy_ids = Vec::new();
     for dev in devices {
@@ -153,12 +196,9 @@ pub(crate) fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String,
     legacy_ids
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+/// A device that has not been successfully polled within this many seconds is dropped
+/// from the sleep cache so a peripheral turned off or unplugged stops lingering.
+const IDLE_TTL_SEC: u64 = 60;
 
 /// Stateful poller that merges all battray-compatible providers, deduplicates by
 /// device id, and tracks history/sparkline data for each device.
@@ -240,29 +280,101 @@ impl DevicePoller {
             devices.push(pl);
         }
 
-        devices = deduplicate_physical_devices(devices);
+        devices = self.finalize_devices(devices);
+        devices
+    }
 
-        // Record history and attach ETA/since/sparkline
-        let now = now_unix();
+    /// Async variant of `poll_all` that runs all independent HID and Bluetooth
+    /// providers concurrently on the blocking thread pool instead of
+    /// sequentially. Razer (stateful, needs `&mut self`) runs synchronously;
+    /// `standard_hid` runs after the concurrent batch so it can dedup against
+    /// already-collected devices.
+    pub async fn poll_all_async(&mut self) -> Vec<DeviceBattery> {
+        if poll_stopped() {
+            return Vec::new();
+        }
+
+        let hid_devices = Arc::new(enumerate_hid_devices());
+        diagnostics::inventory(&hid_devices);
+
+        let mut devices: Vec<DeviceBattery> = Vec::new();
+
+        // Razer needs &mut self; run synchronously.
+        self.viper_v3_pro.retain_connected(&hid_devices);
+        devices.extend(razer::poll_razer(&hid_devices, &mut self.viper_v3_pro));
+
+        // All independent providers run concurrently.
+        let mut handles: Vec<tokio::task::JoinHandle<Vec<DeviceBattery>>> = Vec::new();
+
+        macro_rules! spawn_provider {
+            ($hid:expr, $call:expr) => {
+                let hid = Arc::clone($hid);
+                handles.push(spawn_blocking(move || $call(&hid)));
+            };
+        }
+
+        spawn_provider!(&hid_devices, asus::poll_asus);
+        spawn_provider!(&hid_devices, oem::poll);
+        spawn_provider!(&hid_devices, sonix::poll);
+        spawn_provider!(&hid_devices, compx::poll_compx);
+        spawn_provider!(&hid_devices, steelseries::poll_steelseries);
+        spawn_provider!(&hid_devices, corsair::poll_corsair);
+        spawn_provider!(&hid_devices, hyperx::poll_hyperx);
+        spawn_provider!(&hid_devices, sony::poll_sony);
+        spawn_provider!(&hid_devices, meetion::poll_meetion);
+        spawn_provider!(&hid_devices, community::poll_community);
+        spawn_provider!(&hid_devices, vendor_gamepads::poll);
+        spawn_provider!(&hid_devices, controllers::poll_controllers);
+
+        // logitech needs an extra blocked arg; power needs an extra bool arg.
+        let hid = Arc::clone(&hid_devices);
+        handles.push(spawn_blocking(move || logitech::poll_logitech(&hid, &HashSet::new())));
+        let hid = Arc::clone(&hid_devices);
+        handles.push(spawn_blocking(move || power::poll_power(&hid, true)));
+
+        // Bluetooth does its own SetupDi enumeration; independent of hid_devices.
+        handles.push(spawn_blocking(move || bluetooth::poll_bluetooth(&HashSet::new())));
+
+        for handle in handles {
+            if let Ok(devs) = handle.await {
+                devices.extend(devs);
+            }
+        }
+
+        if poll_stopped() {
+            return Vec::new();
+        }
+
+        devices.extend(standard_hid::poll(&hid_devices, &devices));
+
+        if poll_stopped() {
+            return Vec::new();
+        }
+
+        if let Some(pl) = phone_link::poll() {
+            devices.push(pl);
+        }
+
+        self.finalize_devices(devices)
+    }
+
+    /// Shared post-processing: dedup, retain connected only, history/ETA, idle TTL prune, sort.
+    fn finalize_devices(&mut self, mut devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
+        devices = deduplicate_physical_devices(devices);
+        devices = deduplicate_by_name(devices);
+
+        devices.retain(|dev| {
+            !matches!(
+                dev.status,
+                ChargeStatus::Disconnected | ChargeStatus::Sleeping
+            )
+        });
+
         for dev in &mut devices {
             if !dev.has_stable_identity() {
                 continue;
             }
             let key = format!("device:{}", dev.id);
-
-            // Sleep cache: restore last known percent for sleeping devices
-            if dev.percent.is_none() && dev.status == ChargeStatus::Sleeping {
-                if let Some(prev) = self.last_known.get(&dev.id)
-                    && prev.percent.is_some()
-                {
-                    dev.percent = prev.percent;
-                } else if let Some(pct) =
-                    self.history.last_known_percent(&key, now as i64, 24 * 3600)
-                {
-                    dev.percent = Some(pct);
-                }
-            }
-
             let (eta, since, points) = self.history.record_and_compute(
                 &key,
                 dev.kind.as_str(),
@@ -272,13 +384,20 @@ impl DevicePoller {
             dev.eta_minutes = eta.map(|m| crate::model::BatteryEta::Measured(m));
             dev.since_charge_mins = since;
             dev.history_points = points;
-
             if dev.percent.is_some() {
                 self.last_known.insert(dev.id.clone(), dev.clone());
             }
         }
 
-        // Sort deterministically: Mouse -> Headset -> Gamepad -> Keyboard -> Speaker -> Phone -> Bluetooth, then by name
+        let seen_ids: HashSet<String> = devices.iter().map(|d| d.id.clone()).collect();
+        let idle_now = Instant::now();
+        self.last_known.retain(|id, dev| {
+            if seen_ids.contains(id) {
+                return true;
+            }
+            idle_now.duration_since(dev.last_seen).as_secs() <= IDLE_TTL_SEC
+        });
+
         devices.sort_by(|a, b| {
             a.kind
                 .cmp(&b.kind)
@@ -298,6 +417,7 @@ impl Default for DevicePoller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn normalizes_dongle_suffixes() {
@@ -305,5 +425,53 @@ mod tests {
             normalize_device_name("Razer Viper V2 Pro Wireless Dongle"),
             normalize_device_name("Razer Viper V2 Pro")
         );
+    }
+
+    #[test]
+    fn merges_duplicate_devices_sharing_name_and_kind() {
+        let now = Instant::now();
+        let mut a = DeviceBattery {
+            id: "hid:aaaa:1".into(),
+            name: "MX Keys S".into(),
+            kind: DeviceKind::Keyboard,
+            connection: ConnectionType::Bluetooth,
+            percent: None,
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: now,
+        };
+        let mut b = a.clone();
+        b.id = "hid:bbbb:1".into();
+        b.percent = Some(90);
+        b.status = ChargeStatus::Charging;
+
+        let merged = deduplicate_by_name(vec![a, b]);
+        assert_eq!(merged.len(), 1, "duplicate MX Keys S should merge into one card");
+        assert_eq!(merged[0].percent, Some(90));
+    }
+
+    #[test]
+    fn keeps_distinct_devices_with_same_kind_but_different_names() {
+        let now = Instant::now();
+        let mouse = |name: &str| DeviceBattery {
+            id: format!("hid:{name}"),
+            name: name.into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Bluetooth,
+            percent: Some(50),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: now,
+        };
+        let merged = deduplicate_by_name(vec![mouse("G Pro X"), mouse("MX Keys S")]);
+        assert_eq!(merged.len(), 2, "different devices must not be merged");
     }
 }

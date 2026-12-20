@@ -142,16 +142,22 @@ fn find_feature(
 }
 
 fn decode_hidpp_battery(percent: u8, state: u8) -> Option<(u8, ChargeStatus)> {
+    // HID++ batteryStatus enumeration (Solaar / hid-logitech-hidpp).
+    // Values 5-7 (InvalidBattery, ThermalError, ChargingError/Other) are
+    // error conditions, not absences: the device still has a battery and a
+    // percentage, so surface it as Unknown rather than dropping the reading
+    // and letting the device vanish from the UI.
     let status = match state {
         0 if percent != 0 => ChargeStatus::Discharging,
         1 | 2 | 4 => ChargeStatus::Charging,
         3 => ChargeStatus::Full,
+        5 | 6 | 7 => ChargeStatus::Unknown,
         _ => return None,
     };
     (percent <= 100).then_some((percent, status))
 }
 
-fn read_hidpp_battery(
+pub fn read_hidpp_battery(
     handle: &HidHandle,
     report_id: u8,
     report_len: usize,
@@ -192,6 +198,29 @@ fn read_hidpp_battery(
             };
             return Some((pct, status));
         }
+    }
+
+    // 4. ADC Measurement (0x1F20) - G-series wireless headsets (G733, G935)
+    //    that expose neither 0x1000 nor 0x1001 nor 0x1004.
+    if let Some(fidx) = find_feature(handle, report_id, report_len, dev_idx, 0x1F20)
+        && let Some(r) = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x00, &[])
+    {
+        let flags = r[2];
+        if flags & 0x01 == 0 {
+            return None; // not linked
+        }
+        let mv = u16::from_be_bytes([r[0], r[1]]);
+        if !(3000..=4500).contains(&mv) {
+            return None;
+        }
+        let pct = voltage_to_percent(mv);
+        let status = match flags & 0x07 {
+            0x01 => ChargeStatus::Discharging,
+            0x03 => ChargeStatus::Charging,
+            0x07 => ChargeStatus::Full,
+            _ => ChargeStatus::Unknown,
+        };
+        return Some((pct, status));
     }
 
     None
@@ -344,9 +373,9 @@ fn select_logitech_collections(
             if !allowed_up {
                 return None;
             }
-            if dev.output_len == 20 && dev.input_len == 20 {
+            if dev.output_len >= 20 && dev.input_len >= 20 {
                 Some((dev, 0x11u8, 20usize))
-            } else if dev.output_len == 7 && dev.input_len == 7 {
+            } else if dev.output_len >= 7 && dev.input_len >= 7 {
                 Some((dev, 0x10u8, 7usize))
             } else {
                 None
@@ -619,14 +648,27 @@ mod tests {
     }
 
     #[test]
-    fn interprets_slow_charge_and_rejects_invalid_hidpp_battery_data() {
+    fn interprets_slow_charge_and_keeps_error_states_visible() {
         assert_eq!(
             decode_hidpp_battery(48, 4),
             Some((48, ChargeStatus::Charging))
         );
+        // Invalid battery / thermal error / charging error still surface as
+        // Unknown rather than vanishing from the UI.
+        assert_eq!(
+            decode_hidpp_battery(48, 5),
+            Some((48, ChargeStatus::Unknown))
+        );
+        assert_eq!(
+            decode_hidpp_battery(48, 6),
+            Some((48, ChargeStatus::Unknown))
+        );
+        assert_eq!(
+            decode_hidpp_battery(48, 7),
+            Some((48, ChargeStatus::Unknown))
+        );
         assert_eq!(decode_hidpp_battery(101, 0), None);
-        assert_eq!(decode_hidpp_battery(48, 5), None);
-        assert_eq!(decode_hidpp_battery(48, 6), None);
+        assert_eq!(decode_hidpp_battery(48, 8), None);
     }
 
     #[test]
@@ -676,6 +718,30 @@ mod tests {
         assert_eq!(picked[0].2, 20);
         assert_eq!(picked[1].1, 0x10);
         assert_eq!(picked[1].2, 7);
+    }
+
+    #[test]
+    fn accepts_collections_with_larger_than_expected_report_sizes() {
+        // A Bolt receiver may advertise larger HID report sizes than the
+        // 20-byte HID++ reports it actually accepts.
+        let bolt = HidDeviceEntry {
+            path: vec![0],
+            path_str: "bolt".into(),
+            vid: LOGITECH_VID,
+            pid: 0xC548,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: "Logitech Bolt Receiver".into(),
+            container_id: None,
+        };
+        let entries = [bolt];
+        let picked = select_logitech_collections(&entries);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].1, 0x11);
+        assert_eq!(picked[0].2, 20);
     }
 
     fn entry(pid: u16, path: &str) -> HidDeviceEntry {
@@ -779,5 +845,66 @@ mod tests {
         let entries = [short, long];
         let _result = poll_logitech(&entries, &HashSet::new());
         // Fake paths cannot open HID handles, so result is empty; just ensure no panic
+    }
+
+    #[test]
+    fn diagnose_logitech_devices() {
+        let hid_devices = crate::hid_util::enumerate_hid_devices();
+        eprintln!("\n=== Total HID devices: {} ===", hid_devices.len());
+
+        let logi: Vec<_> = hid_devices.iter().filter(|d| d.vid == 0x046D).collect();
+        eprintln!("=== Logitech devices (VID 0x046D): {} ===", logi.len());
+
+        for d in &logi {
+            eprintln!("  path: {}", d.path_str);
+            eprintln!("  vid: {:04X} pid: {:04X}", d.vid, d.pid);
+            eprintln!("  usage_page: {:04X} usage: {:04X}", d.usage_page, d.usage);
+            eprintln!("  input_len: {} output_len: {} feature_len: {}", d.input_len, d.output_len, d.feature_len);
+            eprintln!("  product: {:?}", d.product);
+            eprintln!("  container_id: {:?}", d.container_id);
+        }
+
+        eprintln!("\n=== select_logitech_collections candidates ===");
+        let candidates = select_logitech_collections(&hid_devices);
+        eprintln!("  count: {}", candidates.len());
+        for (dev, report_id, report_len) in &candidates {
+            eprintln!("  pid={:04X} path={} report_id=0x{:02X} report_len={} input={} output={}",
+                dev.pid, dev.path_str, report_id, report_len, dev.input_len, dev.output_len);
+        }
+
+        eprintln!("\n=== Running poll_logitech ===");
+        let blocked: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let result = poll_logitech(&hid_devices, &blocked);
+        eprintln!("  devices found: {}", result.len());
+        for d in &result {
+            eprintln!("  id={} name={:?} kind={:?} conn={:?} percent={:?} status={:?}",
+                d.id, d.name, d.kind, d.connection, d.percent, d.status);
+        }
+
+        eprintln!("\n=== Direct HID++ probe per candidate ===");
+        for (dev, report_id, report_len) in &candidates {
+            eprintln!("\n  Candidate: pid={:04X} path={} report_id=0x{:02X} report_len={}",
+                dev.pid, dev.path_str, report_id, report_len);
+
+            let handle = match crate::hid_util::HidHandle::open_rw_overlapped(&dev.path) {
+                Some(h) => h,
+                None => {
+                    eprintln!("    open_rw_overlapped FAILED");
+                    continue;
+                }
+            };
+            eprintln!("    opened OK");
+
+            for dev_idx in std::iter::once(0xFFu8).chain(1..=6u8) {
+                match read_hidpp_battery(&handle, *report_id, *report_len, dev_idx) {
+                    Some((pct, status)) => {
+                        eprintln!("    dev_idx=0x{:02X}: SUCCESS percent={} status={:?}", dev_idx, pct, status);
+                    }
+                    None => {
+                        eprintln!("    dev_idx=0x{:02X}: None", dev_idx);
+                    }
+                }
+            }
+        }
     }
 }

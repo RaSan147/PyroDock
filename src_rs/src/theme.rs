@@ -149,7 +149,7 @@ pub mod font {
     use super::*;
 
     pub fn FAMILY() -> &'static str {
-        font_override("font_family", "Segoe UI")
+        font_override("font_family", "IBM Plex Sans")
     }
     /// IBM Plex Sans has tabular digits (and figure space) in every weight, so
     /// right-aligned dynamic numbers do not change the width of their container.

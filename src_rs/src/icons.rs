@@ -33,6 +33,15 @@ pub fn icon_path(name: &str) -> &'static str {
         m.insert("chevron-left", "icons/chevron-left.svg");
         m.insert("chevron-right", "icons/chevron-right.svg");
         m.insert("dot", "icons/dot.svg");
+        m.insert("mouse", "icons/mouse.svg");
+        m.insert("keyboard", "icons/keyboard.svg");
+        m.insert("headset", "icons/headset.svg");
+        m.insert("speaker", "icons/speaker.svg");
+        m.insert("phone", "icons/phone.svg");
+        m.insert("gamepad", "icons/gamepad.svg");
+        m.insert("laptop", "icons/laptop.svg");
+        m.insert("ups", "icons/ups.svg");
+        m.insert("bluetooth", "icons/bluetooth.svg");
         m.insert("mic", "icons/mic.svg");
         m.insert("mic-off", "icons/mic-off.svg");
         m.insert("record", "icons/record.svg");
@@ -118,6 +127,33 @@ fn svg(path: &str) -> Option<String> {
         "chevron-left" => icon!(r#"<path d="M15 18l-6-6 6-6"/>"#),
         "chevron-right" => icon!(r#"<path d="M9 18l6-6-6-6"/>"#),
         "dot" => icon!(r#"<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>"#),
+        "mouse" => icon!(
+            r#"<path d="M12 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/><path d="M9 12l2 4M15 12l2 4M12 6l-1-4"/>"#
+        ),
+        "keyboard" => icon!(
+            r#"<rect x="4" y="4" width="16" height="12" rx="2"/><path d="M6 6h2M9 6h2M12 6h2M15 6h2M6 9h2M9 9h2M12 9h2M15 9h2M6 12h2M9 12h2M12 12h2M15 12h2"/>"#
+        ),
+        "headset" => icon!(
+            r#"<path d="M3 12a9 9 0 0 1 9 9 9 9 0 0 1 9-9M3 12V9a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v3M3 12v3a4 4 0 0 0 4 4h-4" stroke-linecap="round"/>"#
+        ),
+        "speaker" => icon!(
+            r#"<rect x="4" y="7" width="16" height="10" rx="1"/><circle cx="12" cy="12" r="2"/><path d="M8.5 10.5a2.5 2.5 0 0 1 7 0M12 15a1 1 0 0 1-1-1v-2a1 1 0 0 1 2 0v2a1 1 0 0 1-1 1z"/>"#
+        ),
+        "phone" => icon!(
+            r#"<path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M12 12s-3 2-4 4M9.5 9.5c-2.1 2.1-2.1 5.5 0 7.6M16.5 4.5c2.1-2.1 5.5-2.1 7.6 0"/>"#
+        ),
+        "gamepad" => icon!(
+            r#"<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="8" cy="9" r="1"/><circle cx="12" cy="9" r="1"/><circle cx="16" cy="9" r="1"/><circle cx="10" cy="13" r="1"/><path d="M6 15a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/>"#
+        ),
+        "laptop" => icon!(
+            r#"<rect x="2" y="3" width="20" height="12" rx="2"/><path d="M2 15h20M12 15v2"/>"#
+        ),
+        "ups" => icon!(
+            r#"<rect x="4" y="7" width="16" height="10" rx="1"/><path d="M8 11h8v2H8zM12 9v2M12 13v-2"/>"#
+        ),
+        "bluetooth" => icon!(
+            r#"<path d="M12 4v4l5 2.5-5 2.5v4l-5-2.5 5-2.5v-4z"/>"#
+        ),
         "mic" => icon!(
             r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/>"#
         ),
