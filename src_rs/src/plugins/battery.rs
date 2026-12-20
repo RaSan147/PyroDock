@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Pixels, Point, Rgba, SharedString, WeakEntity, Window, div, fill,
+    AnyElement, App, Bounds, Pixels, Rgba, SharedString, WeakEntity, Window, div, fill,
     PathBuilder, point, px, quad, rgba, size, transparent_black,
 };
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery};
@@ -20,6 +20,8 @@ use tokio::runtime::Handle;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 const HISTORY_LEN: usize = 120;
 const CHART_HEIGHT: f32 = 72.0;
+const DETAIL_HEIGHT: f32 = 240.0;
+const MAX_GAP: Duration = Duration::from_secs(45);
 
 type Sample = (Instant, f32, SystemTime);
 
@@ -50,6 +52,7 @@ pub struct BatteryPlugin {
     stop: Arc<AtomicBool>,
     runtime: Handle,
     join: Option<tokio::task::JoinHandle<()>>,
+    poller: Arc<tokio::sync::Mutex<DevicePoller>>,
 }
 
 fn record_samples(
@@ -58,10 +61,22 @@ fn record_samples(
     now: Instant,
     wall: SystemTime,
 ) {
+    let stale_before = now.checked_sub(MAX_GAP);
     for dev in devices {
+        if matches!(
+            dev.status,
+            ChargeStatus::Disconnected | ChargeStatus::Sleeping
+        ) {
+            continue;
+        }
         let Some(pct) = dev.percent else {
             continue;
         };
+        if let Some(before) = stale_before {
+            if dev.last_seen < before {
+                continue;
+            }
+        }
         let entry = history.entry(dev.id.clone()).or_default();
         entry.samples.push_back((now, pct as f32, wall));
         while entry.samples.len() > HISTORY_LEN {
@@ -87,16 +102,20 @@ impl BatteryPlugin {
         let ui = Arc::new(std::sync::Mutex::new(UiState::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let runtime = runtime.clone();
+        let poller = Arc::new(tokio::sync::Mutex::new(DevicePoller::default()));
 
         let state_task = Arc::clone(&state);
         let stop_task = Arc::clone(&stop);
+        let poller_task = Arc::clone(&poller);
 
         let join = runtime.spawn(async move {
-            let mut poller = DevicePoller::default();
             let mut interval = tokio::time::interval(Duration::from_secs(15));
             while !stop_task.load(Ordering::Relaxed) {
                 interval.tick().await;
-                let devices = poller.poll_all_async().await;
+                let devices = {
+                    let mut p = poller_task.lock().await;
+                    p.poll_all_async().await
+                };
 
                 if let Ok(mut state_guard) = state_task.lock() {
                     state_guard.snapshot = Some(devices.clone());
@@ -113,6 +132,7 @@ impl BatteryPlugin {
             stop,
             runtime,
             join: Some(join),
+            poller,
         }
     }
 
@@ -196,11 +216,17 @@ impl Plugin for BatteryPlugin {
         if action == "refresh" {
             let state = Arc::clone(&self.state);
             let runtime = self.runtime.clone();
+            let poller = Arc::clone(&self.poller);
             runtime.spawn(async move {
-                let mut poller = DevicePoller::default();
-                let devices = poller.poll_all_async().await;
+                let devices = {
+                    let mut p = poller.lock().await;
+                    p.poll_all_async().await
+                };
                 if let Ok(mut state_guard) = state.lock() {
-                    state_guard.snapshot = Some(devices);
+                    state_guard.snapshot = Some(devices.clone());
+                    let now = Instant::now();
+                    let wall = SystemTime::now();
+                    record_samples(&mut state_guard.history, &devices, now, wall);
                 }
             });
         }
@@ -239,11 +265,17 @@ impl Plugin for BatteryPlugin {
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
         let Some((devices, history)) = self.state_locked() else {
-            return div().child(SharedString::from("No battery devices")).into_any_element();
+            return empty_state(
+                "Battery data unavailable",
+                "Internal state lock failed; restart PyroDock to retry.",
+            );
         };
 
         if devices.is_empty() {
-            return div().child(SharedString::from("No battery devices")).into_any_element();
+            return empty_state(
+                "No battery devices",
+                "Connect a Bluetooth or USB device, or enable the battery provider, to see its charge history.",
+            );
         }
 
         let weak = cx.weak_entity();
@@ -264,7 +296,15 @@ impl Plugin for BatteryPlugin {
                         let pct_str = d
                             .percent
                             .map_or_else(|| "--".to_string(), |p| format!("{p}%"));
-                        let status_label = d.status.label();
+                        let status_label = match d.status {
+                            ChargeStatus::Unknown => String::new(),
+                            other => other.label().to_string(),
+                        };
+                        let status_prefix = if status_label.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{status_label}  ·  ")
+                        };
                         let conn_label = d.connection.label();
                         let bluetooth = d.connection == ConnectionType::Bluetooth;
 
@@ -297,7 +337,7 @@ impl Plugin for BatteryPlugin {
                                             .font_family(font::FAMILY())
                                             .text_color(color::TEXT_SECONDARY())
                                             .child(SharedString::from(format!(
-                                                "{pct_str}  ·  {status_label}  ·  {conn_label}"
+                                                "{pct_str}  ·  {status_prefix}{conn_label}"
                                             ))),
                                     ),
                             );
@@ -318,7 +358,7 @@ impl Plugin for BatteryPlugin {
     }
 
     fn detail_height(&self) -> f32 {
-        240.0
+        DETAIL_HEIGHT
     }
 
     fn dispose(&mut self) {
@@ -327,6 +367,32 @@ impl Plugin for BatteryPlugin {
             join.abort();
         }
     }
+}
+
+fn empty_state(title: &str, detail: &str) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(DETAIL_HEIGHT))
+        .child(icon_box("battery", color::TEXT_MUTED()))
+        .child(
+            div()
+                .text_size(font::SUBTITLE_SIZE())
+                .font_family(font::FAMILY())
+                .text_color(color::TEXT_PRIMARY())
+                .child(SharedString::from(title)),
+        )
+        .child(
+            div()
+                .text_size(font::SUBTITLE_SIZE())
+                .font_family(font::FAMILY())
+                .text_color(color::TEXT_MUTED())
+                .child(SharedString::from(detail)),
+        )
+        .into_any_element()
 }
 
 /// hh:mm wall-clock label for a sample instant, without a chrono dependency.
@@ -483,6 +549,31 @@ fn draw_chart_tooltip(
     );
 }
 
+fn split_segments(samples: &[Sample], max_gap: Duration) -> Vec<&[Sample]> {
+    let mut segments: Vec<&[Sample]> = Vec::new();
+    if samples.is_empty() {
+        return segments;
+    }
+    let mut start = 0;
+    for i in 1..samples.len() {
+        if samples[i].0.saturating_duration_since(samples[i - 1].0) > max_gap {
+            segments.push(&samples[start..i]);
+            start = i;
+        }
+    }
+    segments.push(&samples[start..]);
+    segments
+}
+
+fn segment_end(seg: &[Sample], now: Instant, is_last: bool) -> Instant {
+    let last = seg.last().map(|(at, _, _)| *at).unwrap_or(now);
+    if is_last && now.saturating_duration_since(last) <= MAX_GAP {
+        now
+    } else {
+        last
+    }
+}
+
 fn draw_battery_chart(
     samples: &[Sample],
     bounds: Bounds<Pixels>,
@@ -537,28 +628,40 @@ fn draw_battery_chart(
     let to_x = |at: Instant| left + px(width * time_ratio(at, start, span));
     let to_y = |pct: f32| bottom - px(height * (pct.clamp(0.0, 100.0) / 100.0));
 
-    let points: Vec<(Point<Pixels>, f32, SystemTime)> = visible
-        .iter()
-        .map(|(at, pct, wall)| (point(to_x(*at), to_y(*pct)), *pct, *wall))
-        .collect();
+    let segments = split_segments(&visible, MAX_GAP);
 
-    let mut builder = PathBuilder::stroke(px(1.6));
-    if let Some(first) = points.first() {
-        builder.move_to(first.0);
-        for pt in points.iter().skip(1) {
-            builder.line_to(pt.0);
+    for segment in &segments {
+        if segment.len() == 1 {
+            let (at, pct, _) = segment[0];
+            let pt = point(to_x(at), to_y(pct));
+            window.paint_quad(quad(
+                Bounds::new(point(pt.x - px(3.), pt.y - px(3.)), size(px(6.), px(6.))),
+                px(3.),
+                sample_color(pct),
+                px(0.),
+                transparent_black(),
+                Default::default(),
+            ));
+            continue;
+        }
+
+        let mut builder = PathBuilder::stroke(px(1.6));
+        builder.move_to(point(to_x(segment[0].0), to_y(segment[0].1)));
+        for sample in segment.iter().skip(1) {
+            builder.line_to(point(to_x(sample.0), to_y(sample.1)));
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color::ACCENT());
         }
     }
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color::ACCENT());
-    }
 
-    if let Some(last) = points.last() {
-        let end_x = to_x(now);
-        if f32::from(last.0.x) < f32::from(end_x) {
+    if let Some(last_segment) = segments.last() {
+        let last = last_segment.last().expect("segments are non-empty");
+        let end = segment_end(last_segment, now, true);
+        if f32::from(to_x(last.0)) < f32::from(to_x(end)) {
             let mut tail = PathBuilder::stroke(px(1.6));
-            tail.move_to(last.0);
-            tail.line_to(point(end_x, last.0.y));
+            tail.move_to(point(to_x(last.0), to_y(last.1)));
+            tail.line_to(point(to_x(end), to_y(last.1)));
             if let Ok(path) = tail.build() {
                 window.paint_path(path, color::ACCENT());
             }
@@ -576,10 +679,19 @@ fn draw_battery_chart(
     let target = start
         + Duration::from_secs_f32(((mx - f32::from(left)) / width) * span.as_secs_f32());
     let target = target.clamp(start, now);
-    let Some(idx) = nearest_sample_index(&visible, target) else {
+    let last_index = segments.len().saturating_sub(1);
+    let Some((_, segment)) = segments.iter().enumerate().find(|(index, segment)| {
+        let first = segment.first().map(|(at, _, _)| *at).unwrap_or(now);
+        let end = segment_end(segment, now, *index == last_index);
+        target >= first && target <= end
+    }) else {
         return;
     };
-    let (pt, pct, wall) = points[idx];
+    let Some(idx) = nearest_sample_index(segment, target) else {
+        return;
+    };
+    let (at, pct, wall) = segment[idx];
+    let pt = point(to_x(at), to_y(pct));
 
     window.paint_quad(fill(
         Bounds::new(point(px(mx), top), size(px(1.), px(height))),
@@ -688,6 +800,7 @@ fn device_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::DeviceKind;
 
     #[test]
     fn chart_span_is_fixed_time() {
@@ -719,5 +832,75 @@ mod tests {
             nearest_sample_index(&samples, now - Duration::from_secs(90)),
             Some(0)
         );
+    }
+
+    fn test_device(
+        id: &str,
+        percent: u8,
+        status: ChargeStatus,
+        last_seen: Instant,
+    ) -> DeviceBattery {
+        DeviceBattery {
+            id: id.to_string(),
+            name: id.to_string(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Internal,
+            percent: Some(percent),
+            status,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen,
+        }
+    }
+
+    fn test_sample(at: Instant, pct: f32, wall: SystemTime) -> Sample {
+        (at, pct, wall)
+    }
+
+    #[test]
+    fn record_samples_skips_disconnected_sleeping_and_stale() {
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let devices = vec![
+            test_device("active", 50, ChargeStatus::Discharging, now),
+            test_device("disconnected", 80, ChargeStatus::Disconnected, now),
+            test_device("sleeping", 70, ChargeStatus::Sleeping, now),
+            test_device(
+                "stale",
+                60,
+                ChargeStatus::Discharging,
+                now - MAX_GAP - Duration::from_secs(1),
+            ),
+        ];
+        let mut history = HashMap::new();
+        record_samples(&mut history, &devices, now, wall);
+        assert_eq!(history.len(), 1);
+        let samples = history
+            .get("active")
+            .map(|h| h.samples.clone())
+            .unwrap_or_default();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].1, 50.0);
+    }
+
+    #[test]
+    fn segments_break_at_gaps_and_merge_within_max_gap() {
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let samples = vec![
+            test_sample(now - Duration::from_secs(200), 50.0, wall),
+            test_sample(now - Duration::from_secs(170), 60.0, wall),
+            test_sample(now - Duration::from_secs(110), 70.0, wall),
+            test_sample(now - Duration::from_secs(80), 80.0, wall),
+        ];
+        let segments = split_segments(&samples, MAX_GAP);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].len(), 2);
+        assert_eq!(segments[1].len(), 2);
+        assert_eq!(segments[0][1].0, samples[1].0);
+        assert_eq!(segments[1][0].0, samples[2].0);
     }
 }

@@ -198,7 +198,9 @@ pub(crate) fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String,
 
 /// A device that has not been successfully polled within this many seconds is dropped
 /// from the sleep cache so a peripheral turned off or unplugged stops lingering.
-const IDLE_TTL_SEC: u64 = 60;
+/// Five minutes gives intermittent receivers (e.g. Logitech Bolt) time to recover
+/// without the card vanishing and the sparkline restarting from zero.
+const IDLE_TTL_SEC: u64 = 300;
 
 /// Stateful poller that merges all battray-compatible providers, deduplicates by
 /// device id, and tracks history/sparkline data for each device.
@@ -359,17 +361,13 @@ impl DevicePoller {
     }
 
     /// Shared post-processing: dedup, retain connected only, history/ETA, idle TTL prune, sort.
+    /// Devices that go Disconnected/Sleeping are kept for IDLE_TTL_SEC (5 min) so an
+    /// intermittent receiver does not make the card and its sparkline vanish instantly.
     fn finalize_devices(&mut self, mut devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
         devices = deduplicate_physical_devices(devices);
         devices = deduplicate_by_name(devices);
 
-        devices.retain(|dev| {
-            !matches!(
-                dev.status,
-                ChargeStatus::Disconnected | ChargeStatus::Sleeping
-            )
-        });
-
+        let now = Instant::now();
         for dev in &mut devices {
             if !dev.has_stable_identity() {
                 continue;
@@ -389,13 +387,24 @@ impl DevicePoller {
             }
         }
 
-        let seen_ids: HashSet<String> = devices.iter().map(|d| d.id.clone()).collect();
-        let idle_now = Instant::now();
-        self.last_known.retain(|id, dev| {
-            if seen_ids.contains(id) {
-                return true;
+        // Resurrect recently-seen devices that are momentarily absent from the poll
+        // (e.g. a Logitech receiver slot that failed to answer this cycle). They stay
+        // listed with their last-known values until IDLE_TTL_SEC elapses.
+        let mut seen_ids: HashSet<String> = devices.iter().map(|d| d.id.clone()).collect();
+        let mut resurrected: Vec<DeviceBattery> = Vec::new();
+        for (id, dev) in &self.last_known {
+            if !seen_ids.contains(id)
+                && now.duration_since(dev.last_seen).as_secs() <= IDLE_TTL_SEC
+            {
+                resurrected.push(dev.clone());
+                seen_ids.insert(id.clone());
             }
-            idle_now.duration_since(dev.last_seen).as_secs() <= IDLE_TTL_SEC
+        }
+        devices.extend(resurrected);
+
+        // Prune the sleep cache: drop anything not seen in the last 5 minutes.
+        self.last_known.retain(|id, dev| {
+            seen_ids.contains(id) || now.duration_since(dev.last_seen).as_secs() <= IDLE_TTL_SEC
         });
 
         devices.sort_by(|a, b| {
