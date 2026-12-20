@@ -20,7 +20,7 @@ class Colors:
 STYLESHEET = f"""
 * {{
     color: {Colors.TEXT_PRIMARY};
-    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
 }}
 QWidget#Root {{
     background: rgba(14, 16, 22, 0.76);

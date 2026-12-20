@@ -67,9 +67,7 @@ class PeriodicSampler(QObject):
                     return
                 self.sample_ready.emit(result, time.monotonic())
 
-            next_due += self._interval
             now = time.monotonic()
-            while next_due <= now:
-                next_due += self._interval
+            next_due = max(next_due + self._interval, now + self._interval)
             if self._wake_event.wait(max(0.0, next_due - now)):
                 next_due = time.monotonic()

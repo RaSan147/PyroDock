@@ -7,8 +7,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
-
+from PySide6.QtWidgets import QToolTip, QWidget
 
 Sample = tuple[float, float]
 HISTORY_LENGTH = 120
@@ -68,6 +67,9 @@ class HistoryChart(QWidget):
         self._sample_interval = sample_interval
         self.setFixedHeight(68)
         self.setAccessibleName("Usage history chart")
+        self.setMouseTracking(True)
+        self._mono_ref = 0.0
+        self._wall_ref = 0.0
 
         self._animation_timer = QTimer(self)
         self._animation_timer.timeout.connect(self.update)
@@ -99,6 +101,9 @@ class HistoryChart(QWidget):
                 GraphSeries(definition.label, definition.color, tuple(points))
             )
         self._series = tuple(updated)
+        if updated and updated[0].samples:
+            self._mono_ref = float(updated[0].samples[-1][0])
+            self._wall_ref = time.time()
         self.update()
 
     def set_scale_label(self, label: str) -> None:
@@ -192,3 +197,48 @@ class HistoryChart(QWidget):
         painter.setPen(QPen(QColor(series.color), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+
+    def _sample_at_x(self, x: float):
+        if not self._series:
+            return None
+        plot = QRectF(self.rect()).adjusted(2, 14, -3, -2)
+        now = time.monotonic()
+        display_time = now - self._sample_interval
+        span = (self._history_len - 1) * self._sample_interval
+        start_time = display_time - span
+        width = plot.width()
+        if width <= 0:
+            return None
+        target = start_time + (x - plot.left()) / width * span
+        best = None
+        for series in self._series:
+            samples = series.samples
+            if not samples:
+                continue
+            idx = min(range(len(samples)), key=lambda i: abs(samples[i][0] - target))
+            ts, value = samples[idx]
+            dist = abs(ts - target)
+            if best is None or dist < best[0]:
+                best = (dist, series, ts, value)
+        if best is None:
+            return None
+        _, series, ts, value = best
+        wall = self._wall_ref + (ts - self._mono_ref) if self._mono_ref else 0.0
+        return series, ts, value, wall
+
+    def mouseMoveEvent(self, event) -> None:
+        hit = self._sample_at_x(event.position().x())
+        if hit is None:
+            QToolTip.hideText()
+            return
+        series, _ts, value, wall = hit
+        label = time.strftime("%H:%M", time.localtime(wall)) if wall else f"{value:.0f}s"
+        QToolTip.showText(
+            event.globalPosition().toPoint(),
+            f"{series.label}: {value:.0f}% · {label}",
+            self,
+        )
+
+    def leaveEvent(self, event) -> None:
+        QToolTip.hideText()
+        super().leaveEvent(event)

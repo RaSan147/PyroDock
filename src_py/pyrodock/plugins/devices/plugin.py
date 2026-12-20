@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
     QApplication,
+    QHBoxLayout,
     QLabel,
     QMenu,
     QScrollArea,
@@ -16,8 +15,25 @@ from ...battray.hid import WindowsHidTransport
 from ...battray.poller import DevicePoller
 from ...core.plugin import Plugin, PluginContext
 from ...core.sampler import PeriodicSampler
+from ...ui.icons import get_icon
 from ...ui.theme import Colors
 from ...ui.widgets import Tile
+
+_KIND_ICONS = {
+    "Mouse": "mouse",
+    "Headset": "headset",
+    "Gamepad": "gamepad",
+    "Keyboard": "keyboard",
+    "Speaker": "speaker",
+    "Phone": "phone",
+    "Bluetooth": "bluetooth",
+    "Laptop": "battery",
+    "Ups": "battery",
+}
+
+
+def _kind_icon(kind) -> str:
+    return _KIND_ICONS.get(str(kind), "")
 
 
 class DeviceRow(QWidget):
@@ -37,12 +53,21 @@ class DeviceRow(QWidget):
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(0)
         name_row = QWidget()
-        name_row_layout = QVBoxLayout(name_row)
+        name_row_layout = QHBoxLayout(name_row)
         name_row_layout.setContentsMargins(0, 0, 0, 0)
-        name_row_layout.setSpacing(0)
+        name_row_layout.setSpacing(5)
+        kind_name = str(device.kind)
+        icon_name = _kind_icon(kind_name)
+        if icon_name:
+            kind_icon = QLabel()
+            kind_icon.setPixmap(get_icon(icon_name, Colors.TEXT_SECONDARY, 11).pixmap(11, 11))
+            kind_icon.setFixedSize(11, 11)
+            kind_icon.setToolTip(kind_name)
+            name_row_layout.addWidget(kind_icon)
         name = QLabel(device.name)
         name.setStyleSheet(f"font-size: 11px; color: {Colors.TEXT_PRIMARY};")
         name.setToolTip(device.id)
+        name_row_layout.addWidget(name, 1)
         pin_btn = QLabel("\U0001F4CC" if pinned else "\U0001F5CC")
         pin_btn.setStyleSheet(
             f"font-size: 12px; color: {Colors.ACCENT if pinned else Colors.TEXT_SECONDARY};"
@@ -50,11 +75,10 @@ class DeviceRow(QWidget):
         pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         pin_btn.setToolTip("Unpin device" if pinned else "Pin device")
         pin_btn.mousePressEvent = lambda _e: on_pin_toggle(device.id) if on_pin_toggle else None
-        name_row_layout.addWidget(name)
         name_row_layout.addWidget(pin_btn, alignment=Qt.AlignmentFlag.AlignRight)
         header_layout.addWidget(name_row)
         meta = QLabel(
-            f"{device.connection.label()} · {device.status}"
+            f"{device.status}"
             + (f" · {device.percent}%" if device.percent is not None else " · --")
         )
         meta.setStyleSheet(f"font-size: 10px; color: {Colors.TEXT_SECONDARY};")
