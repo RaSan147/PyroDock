@@ -99,25 +99,35 @@ fn hidpp_exchange(
     }
     // Drop reports left over from earlier requests or notifications.
     handle.flush_queue();
-    if !handle.write_overlapped(&req, 150) {
+    let write_ok = handle.write_overlapped(&req, 150);
+    eprintln!("[HIDPP] dev_idx=0x{:02X} feat=0x{:02X} func_sw=0x{:02X} write_ok={}", dev_idx, feat_idx, func_sw, write_ok);
+    if !write_ok {
         return None;
     }
 
     let mut resp = vec![0u8; report_len.max(20)];
     let deadline = Instant::now() + Duration::from_millis(150);
-    for _ in 0..8 {
+    for attempt in 0..8 {
         let remaining = deadline.checked_duration_since(Instant::now())?;
         let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
         match classify_reply(&resp, n, report_id, dev_idx, feat_idx, func_sw) {
             ReplyMatch::Reply => {
                 // Windows pads short reports on collections with a larger input size.
                 resp.truncate(if resp[0] == 0x10 { 7 } else { n });
+                eprintln!("[HIDPP] dev_idx=0x{:02X} feat=0x{:02X} REPLY attempt={} n={}", dev_idx, feat_idx, attempt, n);
                 return Some(resp);
             }
-            ReplyMatch::Error => return None,
-            ReplyMatch::Other => continue,
+            ReplyMatch::Error => {
+                eprintln!("[HIDPP] dev_idx=0x{:02X} feat=0x{:02X} ERROR attempt={}", dev_idx, feat_idx, attempt);
+                return None;
+            }
+            ReplyMatch::Other => {
+                eprintln!("[HIDPP] dev_idx=0x{:02X} feat=0x{:02X} Other attempt={} n={} resp[0..4]={:?}", dev_idx, feat_idx, attempt, n, &resp[..4.min(n)]);
+                continue;
+            }
         }
     }
+    eprintln!("[HIDPP] dev_idx=0x{:02X} feat=0x{:02X} TIMEOUT", dev_idx, feat_idx);
     None
 }
 
