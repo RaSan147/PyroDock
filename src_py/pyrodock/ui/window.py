@@ -123,6 +123,11 @@ class DockWindow(QWidget):
         self._tiles_scroll.setVisible(False)
 
         self._stack = QStackedWidget()
+        # Page 0 is a hidden placeholder used while collapsed so the stack
+        # never reveals the tiles scroll when the dock is shown collapsed.
+        self._blank = QWidget()
+        self._blank.setVisible(False)
+        self._stack.addWidget(self._blank)
         self._stack.addWidget(self._tiles_scroll)
 
         self._footer = QWidget()
@@ -304,11 +309,12 @@ class DockWindow(QWidget):
             self._settings_panel.closed.connect(self._close_settings)
             self._stack.addWidget(self._settings_panel)
         self._stack.setCurrentWidget(self._settings_panel)
-        self._tiles_scroll.hide()
 
     def _close_settings(self) -> None:
-        self._stack.setCurrentWidget(self._tiles_scroll)
-        self._tiles_scroll.show()
+        if self._expanded:
+            self._show_tiles_view()
+        else:
+            self._show_collapsed_view()
 
     def apply_theme(
         self,
@@ -362,6 +368,16 @@ class DockWindow(QWidget):
     def set_pill_action(self, action: str) -> None:
         self._pill_action = action
 
+    def _show_tiles_view(self) -> None:
+        self._stack.setCurrentWidget(self._tiles_scroll)
+        self._tiles_scroll.show()
+        self._footer.show()
+
+    def _show_collapsed_view(self) -> None:
+        self._stack.setCurrentWidget(self._blank)
+        self._tiles_scroll.hide()
+        self._footer.hide()
+
     def _expand(self, animated: bool = True, force_resize: bool = False) -> None:
         if self._expanded and not force_resize:
             return
@@ -369,8 +385,7 @@ class DockWindow(QWidget):
         self._header.set_chevron("chevron-up", 15)
         self._header.chevron.setToolTip("Collapse dock")
         self._header.chevron.setAccessibleName("Collapse dock")
-        self._tiles_scroll.setVisible(True)
-        self._footer.setVisible(True)
+        self._show_tiles_view()
 
         visible_tiles = [t for t in self._tiles if not t.isHidden()]
         content_h = (
@@ -412,6 +427,7 @@ class DockWindow(QWidget):
         self._header.chevron.setToolTip("Expand dock")
         self._header.chevron.setAccessibleName("Expand dock")
         self._size_grip.setVisible(False)
+        self._show_collapsed_view()
         target_y = (self.y() + self.height() - COLLAPSED_HEIGHT) if self._expanded_upward else self.y()
         self._animate_height(COLLAPSED_HEIGHT, animated, target_y=target_y)
 
