@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn merges_duplicate_devices_sharing_name_and_kind() {
         let now = Instant::now();
-        let mut a = DeviceBattery {
+        let a = DeviceBattery {
             id: "hid:aaaa:1".into(),
             name: "MX Keys S".into(),
             kind: DeviceKind::Keyboard,

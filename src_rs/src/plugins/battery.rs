@@ -688,6 +688,7 @@ fn paint_dashed_line(
 
 /// Gap-compressed time axis: active time maps linearly; each hard outage
 /// (> BRIDGE_GAP) gets a fixed `HARD_GAP_PX` band regardless of real duration.
+#[allow(dead_code)]
 struct TimeAxis {
     gap_bands: Vec<(SystemTime, SystemTime, f32, f32)>,
     active_bands: Vec<(SystemTime, SystemTime, f32, f32)>,
@@ -699,8 +700,9 @@ struct TimeAxis {
 
 impl TimeAxis {
     fn build(
-        start: SystemTime,
-        end: SystemTime,
+    start: SystemTime,
+    #[allow(dead_code)]
+    end: SystemTime,
         hard_gaps: &[(SystemTime, SystemTime)],
         left: f32,
         width: f32,
@@ -1342,7 +1344,6 @@ fn sat_sub_sys(a: SystemTime, d: Duration) -> SystemTime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::DeviceKind;
 
     #[test]
     fn sanitize_drops_needle_spike_and_wake_cliff() {

@@ -2,6 +2,8 @@
 // dock is launched from Explorer or the Startup shortcut. Debug builds keep
 // the console so `cargo run` still shows tracing output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(dead_code)]
+#![allow(non_snake_case)]
 
 mod chrome;
 mod config;

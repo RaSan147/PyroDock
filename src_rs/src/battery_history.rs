@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn test_record_discharging() {
         let mut history = BatteryHistory::default();
-        let (eta, since, points) = history.record_and_compute("test:1", "mouse", Some(80), "Discharging");
+        let (_eta, _since, points) = history.record_and_compute("test:1", "mouse", Some(80), "Discharging");
         assert!(points.len() <= 12);
         assert!(points.contains(&80));
     }
