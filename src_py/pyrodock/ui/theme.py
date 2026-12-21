@@ -280,10 +280,25 @@ def bg_with_alpha(hex_color: str, alpha: float) -> str:
     return f"#{value}{max(0, min(255, round(alpha * 255))):02x}"
 
 
+_STYLESHEET_CACHE: dict[tuple[float, bool], str] = {}
+
+
+def _stylesheet_cache_key(opacity: float, animations: bool) -> tuple[float, bool]:
+    return (round(opacity, 3), bool(animations))
+
+
+def _clear_stylesheet_cache() -> None:
+    _STYLESHEET_CACHE.clear()
+
+
 def build_stylesheet(opacity: float = 0.86, animations: bool = True) -> str:
+    key = _stylesheet_cache_key(opacity, animations)
+    cached = _STYLESHEET_CACHE.get(key)
+    if cached is not None:
+        return cached
     root_alpha = max(0.35, min(1.0, opacity))
     root_bg = rgba(Colors.BG, root_alpha)
-    return f"""
+    stylesheet = f"""
 * {{
     color: {Colors.TEXT_PRIMARY};
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -654,6 +669,19 @@ QToolTip {{
     padding: 4px 8px;
 }}
 """
+    _STYLESHEET_CACHE[key] = stylesheet
+    return stylesheet
+
+
+_apply_theme_colors_original = apply_theme_colors
+
+
+def apply_theme_colors(
+    theme_preference: str = "dark",
+    accent_preference: str = "blue",
+) -> tuple[Theme, str]:
+    _clear_stylesheet_cache()
+    return _apply_theme_colors_original(theme_preference, accent_preference)
 
 
 STYLESHEET = build_stylesheet()

@@ -765,7 +765,7 @@ class SettingsDialog(QDialog):
         }
         for key, value in defaults.items():
             self._config.set_app(key, value)
-        self._config.save()
+        self._config.flush()
         # Refresh the dialog rows
         self._refresh_rows()
 
@@ -790,7 +790,7 @@ class SettingsDialog(QDialog):
         if not path:
             return
         try:
-            self._config.save()
+            self._config.flush()
             data = json.dumps(self._config._data, indent=2)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(data)
@@ -813,12 +813,12 @@ class SettingsDialog(QDialog):
                 raise ValueError("Configuration file must contain a JSON object")
             self._config._data = data
             self._config._dirty = True
-            self._config.save()
+            self._config.flush()
             self._refresh_rows()
             QMessageBox.information(self, "Import complete", "Configuration imported successfully.")
         except Exception as exc:
             QMessageBox.warning(self, "Import failed", str(exc))
 
     def accept(self) -> None:
-        self._config.save()
+        self._config.flush()
         super().accept()

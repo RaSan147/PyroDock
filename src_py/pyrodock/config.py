@@ -7,7 +7,7 @@ from dataclasses import dataclass, fields as dc_fields
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 
 @dataclass(frozen=True)
@@ -97,6 +97,10 @@ class Config(QObject):
         self._data: dict[str, Any] = self._load()
         self._dirty = False
         self._app = AppConfig.from_dict(self._data.get("app", {}))
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(500)
+        self._save_timer.timeout.connect(self._do_save)
 
     def _load(self) -> dict[str, Any]:
         if not self._path.exists():
@@ -146,6 +150,16 @@ class Config(QObject):
         if not self._dirty:
             return
         self._persist_app()
+        self._save_timer.start()
+
+    def flush(self) -> None:
+        """Write pending changes to disk immediately."""
+        self._save_timer.stop()
+        self._do_save()
+
+    def _do_save(self) -> None:
+        if not self._dirty:
+            return
         self._write_atomic()
         self._dirty = False
 

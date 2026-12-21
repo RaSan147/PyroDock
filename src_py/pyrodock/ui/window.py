@@ -471,7 +471,7 @@ class DockWindow(QWidget):
     def closeEvent(self, event) -> None:
         self._save_geometry()
         self._config.set("window", "expanded", self._expanded)
-        self._config.save()
+        self._config.flush()
         for plugin in self._plugins:
             try:
                 plugin.dispose()
