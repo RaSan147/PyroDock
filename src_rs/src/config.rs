@@ -39,6 +39,10 @@ impl Config {
         Some(node)
     }
 
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
     pub fn get(&self, keys: &[&str]) -> Option<&Value> {
         self.get_path(keys)
     }

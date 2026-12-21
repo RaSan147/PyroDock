@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 const BASELINE_DRAIN: f64 = 8.0; // percent per hour
-const MAX_SAMPLES: usize = 7 * 24 * 60; // 7 days at 1-min intervals
+const MAX_AGE_SECS: i64 = 7 * 86400; // 7 days retention
 const SPARKLEN: usize = 12;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct HistoryEntry {
     samples: Vec<(i64, u8)>,
     drain_rate: Option<f64>,
@@ -30,7 +33,7 @@ impl HistoryEntry {
         let now = Self::now();
 
         // Prune old samples (> 7 days)
-        let cutoff = now - 7 * 86400;
+        let cutoff = now - MAX_AGE_SECS;
         self.samples.retain(|(t, _)| *t >= cutoff);
 
         // Track charging state
@@ -133,12 +136,27 @@ impl HistoryEntry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct BatteryHistory {
     entries: BTreeMap<String, HistoryEntry>,
 }
 
 impl BatteryHistory {
+    pub fn load(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&self)?)?;
+        Ok(())
+    }
+
     pub fn record_and_compute(
         &mut self,
         key: &str,
@@ -151,6 +169,24 @@ impl BatteryHistory {
         };
         let entry = self.entries.entry(key.to_string()).or_default();
         entry.record(_kind, pct, status)
+    }
+
+    /// Append a single percent sample for `key` (pruned to 7 days, deduped).
+    pub fn push_sample(&mut self, key: &str, percent: u8) {
+        let now = HistoryEntry::now();
+        let entry = self.entries.entry(key.to_string()).or_default();
+        let cutoff = now - MAX_AGE_SECS;
+        entry.samples.retain(|(t, _)| *t >= cutoff);
+        let should_push = entry.samples.is_empty()
+            || entry.samples.last().map_or(true, |(_, p)| *p != percent)
+            || now - entry.samples.last().unwrap().0 >= 900;
+        if should_push {
+            entry.samples.push((now, percent));
+        }
+    }
+
+    pub fn samples_for(&self, key: &str) -> Option<&Vec<(i64, u8)>> {
+        self.entries.get(key).map(|e| &e.samples)
     }
 
     pub fn last_known_percent(&self, key: &str, now: i64, max_age: i64) -> Option<u8> {
@@ -182,5 +218,31 @@ mod tests {
             },
         );
         assert_eq!(history.last_known_percent("test:1", now, 3600), Some(40));
+    }
+
+    #[test]
+    fn test_push_sample_prunes_and_dedups() {
+        let mut history = BatteryHistory::default();
+        history.push_sample("k", 50);
+        history.push_sample("k", 50); // dup, ignored
+        history.push_sample("k", 55);
+        let samples = history.samples_for("k").unwrap();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].1, 50);
+        assert_eq!(samples[1].1, 55);
+    }
+
+    #[test]
+    fn test_load_save_roundtrip() {
+        let path = std::env::temp_dir().join("pyrodock_battery_history_test.json");
+        let _ = std::fs::remove_file(&path);
+        let mut history = BatteryHistory::default();
+        history.push_sample("mouse", 80);
+        history.save(&path).unwrap();
+        let loaded = BatteryHistory::load(&path);
+        let samples = loaded.samples_for("mouse").unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].1, 80);
+        let _ = std::fs::remove_file(&path);
     }
 }

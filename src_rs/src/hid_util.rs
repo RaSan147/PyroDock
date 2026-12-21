@@ -389,6 +389,31 @@ impl HidHandle {
         ok
     }
 
+    /// Send a HID++ command as a feature report, then read the response input report.
+    /// Used as an alternative to overlapped WriteFile/ReadFile for devices that
+    /// expose HID++ over feature reports (common on Windows for Bolt/Unifying receivers).
+    pub fn feature_exchange(&self, req: &[u8], resp: &mut [u8]) -> bool {
+        if poll_stopped() {
+            return false;
+        }
+        if unsafe {
+            HidD_SetFeature(
+                self.raw,
+                req.as_ptr() as *const c_void,
+                req.len() as u32,
+            ) == 0
+        } {
+            return false;
+        }
+        unsafe {
+            HidD_GetInputReport(
+                self.raw,
+                resp.as_mut_ptr() as *mut c_void,
+                resp.len() as u32,
+            ) != 0
+        }
+    }
+
     pub fn flush_queue(&self) -> bool {
         unsafe { HidD_FlushQueue(self.raw) != 0 }
     }
