@@ -428,7 +428,16 @@ class DockWindow(QWidget):
         self._header.chevron.setAccessibleName("Expand dock")
         self._size_grip.setVisible(False)
         self._show_collapsed_view()
-        target_y = (self.y() + self.height() - COLLAPSED_HEIGHT) if self._expanded_upward else self.y()
+        if self._expanded_upward:
+            # Collapsing an upward-expanded dock: keep the bottom edge where
+            # the body hung from, but switch the layout back to downward so
+            # the header (pills) sits at the top of the collapsed bar instead
+            # of being pushed below it.
+            target_y = self.y() + self.height() - COLLAPSED_HEIGHT
+            self._expanded_upward = False
+            self._set_layout_order(upward=False)
+        else:
+            target_y = self.y()
         self._animate_height(COLLAPSED_HEIGHT, animated, target_y=target_y)
 
     def _set_layout_order(self, upward: bool) -> None:
