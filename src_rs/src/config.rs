@@ -89,3 +89,9 @@ impl Config {
         Ok(())
     }
 }
+
+/// Returns the active config path. Providers that keep sidecar files
+/// (for example `custom-devices.ini`) place them next to this file.
+pub fn config_path() -> Option<PathBuf> {
+    Some(Config::default_path())
+}

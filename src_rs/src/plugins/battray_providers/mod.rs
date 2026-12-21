@@ -4,6 +4,7 @@ pub mod community;
 pub mod compx;
 pub mod controllers;
 pub mod corsair;
+pub mod custom_profiles;
 pub mod galaxy_buds;
 pub mod hyperx;
 pub mod logitech;
@@ -274,6 +275,10 @@ impl DevicePoller {
         if poll_stopped() {
             return Vec::new();
         }
+        devices.extend(custom_profiles::poll_custom_profiles(&hid_devices, &devices));
+        if poll_stopped() {
+            return Vec::new();
+        }
         devices.extend(standard_hid::poll(&hid_devices, &devices));
         if poll_stopped() {
             return Vec::new();
@@ -342,6 +347,12 @@ impl DevicePoller {
                 devices.extend(devs);
             }
         }
+
+        if poll_stopped() {
+            return Vec::new();
+        }
+
+        devices.extend(custom_profiles::poll_custom_profiles(&hid_devices, &devices));
 
         if poll_stopped() {
             return Vec::new();
