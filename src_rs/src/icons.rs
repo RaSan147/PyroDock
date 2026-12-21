@@ -66,6 +66,7 @@ define_icons! {
     "mic" => r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/>"#,
     "mic-off" => r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M3 3l18 18"/>"#,
     "record" => r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/>"#,
+    "search" => r#"<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/>"#,
     "stop" => r#"<rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/>"#,
     "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
     "minus" => r#"<path d="M5 12h14"/>"#,

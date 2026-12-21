@@ -16,7 +16,8 @@ use crate::chrome;
 use crate::config::Config;
 use crate::icons::icon_path;
 use crate::plugin::{MenuEntry, Plugin, Status};
-use crate::theme::{color, font, radius};
+use crate::settings::{render_settings_panel, SettingsPanelState};
+use crate::theme::{self, color, font, radius};
 use crate::widgets::{self, icon_box};
 
 pub const COLLAPSED_HEIGHT: f32 = 50.0;
@@ -45,6 +46,7 @@ enum MenuCommand {
     TogglePill(&'static str),
     ToggleExpand,
     Quit,
+    ComboSelect(String),
 }
 
 #[derive(Clone)]
@@ -106,6 +108,10 @@ pub struct DockView {
     pending_initial_expand: bool,
     /// Set while the expand/collapse geometry animation is running.
     animating: bool,
+    /// Settings panel state; when Some, the settings page is shown instead of tiles.
+    pub(crate) settings_panel: Option<SettingsPanelState>,
+    /// Callback invoked when a setting combo menu selection is made.
+    pending_combo_callback: Option<Box<dyn Fn(&mut DockView, &mut Context<Self>, String)>>,
     /// Scale factor last seen for this window, used to detect monitor DPI changes.
     last_scale_factor: f32,
     /// Logical width the dock should keep when it is moved between monitors.
@@ -368,6 +374,8 @@ impl DockView {
             subscriptions: Vec::new(),
             pending_initial_expand: false,
             animating: false,
+            settings_panel: None,
+            pending_combo_callback: None,
             last_scale_factor: 1.0,
             logical_width: DEFAULT_WIDTH,
             logical_height: f32::from(initial_bounds.size.height),
@@ -640,6 +648,111 @@ impl DockView {
             .borrow_mut()
             .set(&["window", "pills", plugin_id], Value::Bool(enabled));
         self.save_config();
+    }
+
+    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_panel = None;
+        cx.notify();
+    }
+
+    pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut config = self.config.borrow_mut();
+        config.set(&["app", "animations"], Value::Bool(enabled));
+        drop(config);
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn set_always_on_top(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut config = self.config.borrow_mut();
+        config.set(&["app", "always_on_top"], Value::Bool(enabled));
+        drop(config);
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn apply_theme(
+        &mut self,
+        theme: Option<&str>,
+        accent: Option<&str>,
+        opacity: Option<f64>,
+        backdrop: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut config = self.config.borrow_mut();
+        if let Some(t) = theme {
+            config.set(&["app", "theme"], Value::String(t.to_string()));
+        }
+        if let Some(a) = accent {
+            config.set(&["app", "accent"], Value::String(a.to_string()));
+        }
+        if let Some(o) = opacity {
+            config.set(&["app", "opacity"], Value::from(o));
+        }
+        if let Some(b) = backdrop {
+            config.set(&["app", "backdrop"], Value::String(b.to_string()));
+        }
+        let theme_name = config
+            .get(&["app", "theme"])
+            .and_then(|v| v.as_str())
+            .unwrap_or("dark")
+            .to_string();
+        let accent_name = config
+            .get(&["app", "accent"])
+            .and_then(|v| v.as_str())
+            .unwrap_or("blue")
+            .to_string();
+        let opacity_val = config
+            .get(&["app", "opacity"])
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.86);
+        let backdrop_name = config
+            .get(&["app", "backdrop"])
+            .and_then(|v| v.as_str())
+            .unwrap_or("mica")
+            .to_string();
+        drop(config);
+        self.save_config();
+
+        theme::set_config_overrides(
+            theme::theme_colors(&theme_name),
+            Default::default(),
+            Default::default(),
+        );
+        let _ = (accent_name, opacity_val, backdrop_name);
+        cx.notify();
+    }
+
+    pub fn open_setting_combo<F>(
+        &mut self,
+        _config_key: &'static str,
+        key: &'static str,
+        choices: Vec<(&'static str, &'static str)>,
+        current: &str,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+        on_select: F,
+    ) where
+        F: Fn(&mut DockView, &mut Context<Self>, String) + 'static,
+    {
+        let _ = key;
+        self.pending_combo_callback = Some(Box::new(on_select));
+        let items: Vec<ContextMenuItem> = choices
+            .into_iter()
+            .map(|(k, v)| {
+                let selected = k == current;
+                ContextMenuItem::action(
+                    if selected {
+                        format!("{v}  ·")
+                    } else {
+                        v.to_string()
+                    },
+                    MenuCommand::ComboSelect(k.to_string()),
+                )
+            })
+            .collect();
+        self.open_menu_window(items, position, window, cx, false);
     }
 
     fn tile_height(plugin: &dyn Plugin) -> f32 {
@@ -1015,6 +1128,11 @@ impl DockView {
                 self.save_config();
                 self.dispose();
                 cx.quit();
+            }
+            MenuCommand::ComboSelect(selected) => {
+                if let Some(callback) = self.pending_combo_callback.take() {
+                    callback(self, cx, selected);
+                }
             }
         }
         cx.notify();
@@ -1485,15 +1603,11 @@ impl DockView {
             )
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
-                let height = this.visual_height.max(COLLAPSED_HEIGHT);
-                let menu_height = (this.plugins.len() as f32 * 26.0 + 43.0).min(260.0);
-                let y = if this.expanded_upward {
-                    let offset = (f32::from(window.bounds().size.height) - height).max(0.0);
-                    offset + FOOTER_HEIGHT + 2.0
-                } else {
-                    (height - 36.0 - menu_height).max(8.0)
-                };
-                this.open_toggles_menu(point(px(8.), px(y)), window, cx);
+                if !this.expanded {
+                    this.toggle_expand(window, cx);
+                }
+                this.settings_panel = Some(SettingsPanelState::new());
+                cx.notify();
             }));
 
         div()
@@ -1924,8 +2038,18 @@ impl Render for DockView {
 
         if self.shows_content() {
             let tiles = self.render_tiles(cx);
+            let content: AnyElement = if self.settings_panel.is_some() {
+                render_settings_panel(
+                    self.settings_panel.as_mut().unwrap(),
+                    Rc::clone(&self.config),
+                    &self.plugins,
+                    cx,
+                )
+            } else {
+                div().children(tiles).into_any_element()
+            };
             let mut scroll = div()
-                .id("tiles-scroll")
+                .id("content-scroll")
                 .flex_1()
                 .min_h(px(0.))
                 .flex()
@@ -1933,7 +2057,7 @@ impl Render for DockView {
                 .gap(px(TILE_GAP))
                 .px(px(6.))
                 .overflow_y_scroll()
-                .children(tiles);
+                .child(content);
             scroll = if upward {
                 scroll.pt(px(6.)).pb(px(0.))
             } else {

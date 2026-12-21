@@ -16,6 +16,7 @@ mod icons;
 mod model;
 mod plugin;
 mod plugins;
+mod settings;
 mod theme;
 mod widgets;
 mod window;
