@@ -34,9 +34,10 @@ pub fn set_config_overrides(
 /// (e.g. first launch / restart before any appearance change).
 pub fn override_root_bg_alpha(alpha: f32) {
     if let Ok(mut m) = COLOR_OVERRIDES.write() {
-        if let Some(bg) = m.get_mut("root_bg") {
-            bg.a = alpha;
-        }
+        let bg = m
+            .entry("root_bg".to_string())
+            .or_insert(rgb_const(0x0e, 0x10, 0x15));
+        bg.a = alpha;
     }
 }
 

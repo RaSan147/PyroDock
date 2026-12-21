@@ -437,12 +437,17 @@ mod platform {
     /// Apply Windows backdrop material (Mica, Acrylic, HyperGlass, Solid, None).
     /// Memoized per `(hwnd, backdrop, dark, opacity_byte)` so calling it every
     /// render frame is a no-op when unchanged.
-    pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64) {
+    /// Apply Windows backdrop material (Mica, Acrylic, HyperGlass, Solid, None).
+    /// ``enabled`` is true when the dock is expanded (content showing); when false
+    /// (collapsed) DWM backdrop is disabled so the full-envelope DWM material does
+    /// not paint a ghost rectangle above the region-clipped collapsed strip.
+    /// Memoized per ``(hwnd, backdrop, dark, opacity_byte, enabled)``.
+    pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64, enabled: bool) {
         use std::sync::{Mutex, OnceLock};
-        static LAST: OnceLock<Mutex<Option<(isize, String, bool, u8)>>> = OnceLock::new();
+        static LAST: OnceLock<Mutex<Option<(isize, String, bool, u8, bool)>>> = OnceLock::new();
         let Some(hwnd_raw) = hwnd_of(window) else { return };
         let alpha_byte = (opacity.clamp(0.15, 1.0) * 255.0).round() as u8;
-        let key = (hwnd_raw, backdrop.to_ascii_lowercase(), dark, alpha_byte);
+        let key = (hwnd_raw, backdrop.to_ascii_lowercase(), dark, alpha_byte, enabled);
         let cache = LAST.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = cache.lock() {
             if guard.as_ref() == Some(&key) {
@@ -455,15 +460,63 @@ mod platform {
         let dark_val: i32 = if dark { 1 } else { 0 };
         let _ = set_dwm_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_val);
 
-        // Always disable DWM system backdrop & accent policy on the envelope window:
-        // Windows DWM paints Mica/Acrylic over the full rectangular HWND and ignores
-        // SetWindowRgn, which produces a dark ghost rectangle above the collapsed dock.
         let dwm_backdrop_attr =
             windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38);
-        let sbt_none: i32 = 1; // DWMSBT_NONE
-        let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
-        disable_accent(hwnd);
-        let _ = (key.1.as_str(), alpha_byte);
+        let mica_effect_attr =
+            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(20);
+
+        if !enabled {
+            // Collapsed: disable DWM backdrop & accent so the region-clipped strip
+            // doesn't show a full-envelope DWM ghost above the dock.
+            let sbt_none: i32 = 1;
+            let mica_off: i32 = 0;
+            let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
+            let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
+            disable_accent(hwnd);
+            return;
+        }
+
+        match backdrop.to_ascii_lowercase().as_str() {
+            "none" => {
+                let sbt_none: i32 = 1;
+                let mica_off: i32 = 0;
+                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
+                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
+                disable_accent(hwnd);
+            }
+            "solid" => {
+                let sbt_none: i32 = 1;
+                let mica_off: i32 = 0;
+                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
+                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
+                disable_accent(hwnd);
+            }
+            "mica" => {
+                // DWM mica provides real glass blur behind the transparent GPUI root.
+                // Only active when expanded, so no ghost above the collapsed strip.
+                let sbt_mica: i32 = 2;
+                let mica_on: i32 = 1;
+                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_mica);
+                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_on);
+            }
+            "acrylic" | "hyperglass" => {
+                // Acrylic blur-behind via accent policy, tint derived from root BG + opacity.
+                // rf_glass (crate::glass) also draws frost/tint/refraction inside the shape.
+                let sbt_auto: i32 = 1;
+                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_auto);
+                let (r, g, b) = if dark { (0x0e, 0x10, 0x15) } else { (0xee, 0xf1, 0xf6) };
+                let a = (opacity.clamp(0.18, 1.0) * 0.65 * 255.0).round() as u8;
+                let gradient = ((a as u32) << 24) | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
+                apply_accent_policy(hwnd, 4, 2, gradient);
+            }
+            _ => {
+                let sbt_none: i32 = 1;
+                let mica_off: i32 = 0;
+                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
+                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
+                disable_accent(hwnd);
+            }
+        }
     }
 
     fn apply_accent_policy(hwnd: HWND, state: i32, flags: i32, gradient_color: u32) {
@@ -640,9 +693,9 @@ pub fn hide_window(window: &Window) {
 pub fn hide_window(_window: &Window) {}
 
 #[cfg(windows)]
-pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64) {
-    platform::set_backdrop(window, backdrop, dark, opacity);
+pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64, enabled: bool) {
+    platform::set_backdrop(window, backdrop, dark, opacity, enabled);
 }
 
 #[cfg(not(windows))]
-pub fn set_backdrop(_window: &Window, _backdrop: &str, _dark: bool, _opacity: f64) {}
+pub fn set_backdrop(_window: &Window, _backdrop: &str, _dark: bool, _opacity: f64, _enabled: bool) {}

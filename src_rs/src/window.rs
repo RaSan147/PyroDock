@@ -577,6 +577,27 @@ impl DockView {
         self.expanded || self.animating
     }
 
+    /// Checkpoint-based root_bg alpha for glass backdrop modes.
+    ///
+    /// Collapsed: translucent so the dock is visible.
+    /// Expanded: transparent so DWM mica/acrylic + rf_glass show through.
+    /// During expand/collapse animation, alpha interpolates between the two
+    /// based on expansion progress, revealing the glass backdrop in steps as
+    /// the dock grows rather than snapping on/off all at once.
+    fn glass_root_alpha(&self, opacity_val: f64) -> f64 {
+        let collapsed_alpha = opacity_val.clamp(0.2, 1.0);
+        if !self.shows_content() {
+            return collapsed_alpha;
+        }
+        if !self.animating {
+            return 0.0;
+        }
+        let range = self.layout_height.max(COLLAPSED_HEIGHT + 1.0) - COLLAPSED_HEIGHT;
+        let progress = ((self.visual_height - COLLAPSED_HEIGHT) / range).clamp(0.0, 1.0) as f64;
+        let progress = if self.expanded { progress } else { 1.0 - progress };
+        (collapsed_alpha * (1.0 - progress)).clamp(0.0, 1.0)
+    }
+
     fn start_reveal(&mut self, to: f32, cx: &mut Context<Self>) {
         let from = self.visual_height;
         if cx.reduce_motion() || (to - from).abs() < 0.5 {
@@ -725,7 +746,7 @@ impl DockView {
             let alpha = match backdrop_name.to_ascii_lowercase().as_str() {
                 "none" => 0.0,
                 "solid" => opacity_val.clamp(0.2, 1.0),
-                _ => 0.86,  // glass modes: solid color + constant opacity, slider only affects solid
+                _ => self.glass_root_alpha(opacity_val),
             };
             bg.a = alpha as f32;
         }
@@ -2027,7 +2048,7 @@ impl Render for DockView {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.86);
             drop(cfg);
-            chrome::set_backdrop(window, &backdrop_name, theme_name != "light", opacity_val);
+            chrome::set_backdrop(window, &backdrop_name, theme_name != "light", opacity_val, self.shows_content());
             if let Some(target) = chrome::window_target(window) {
                 let scale = window.scale_factor();
                 let bounds = window.bounds();
@@ -2075,7 +2096,7 @@ impl Render for DockView {
             root_bg.a = match backdrop_name.to_ascii_lowercase().as_str() {
                 "none" => 0.0,
                 "solid" => opacity_val.clamp(0.2, 1.0),
-                _ => 0.86,  // glass modes: solid color + constant opacity
+                _ => self.glass_root_alpha(opacity_val),
             } as f32;
             theme::override_root_bg_alpha(root_bg.a);
         }
