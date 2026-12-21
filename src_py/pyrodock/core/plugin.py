@@ -16,6 +16,21 @@ class PluginMeta(ABCMeta, type(QObject)):
 
 
 @dataclass
+class SettingField:
+    key: str
+    label: str
+    kind: str = "text"
+    description: str = ""
+    choices: tuple[tuple[str, str], ...] = ()
+    minimum: float = 0.0
+    maximum: float = 100.0
+    step: float = 1.0
+    integer: bool = True
+    default: object = None
+    placeholder: str = ""
+
+
+@dataclass
 class PluginContext:
     """Services the shell hands to each plugin."""
 
@@ -39,6 +54,18 @@ class Plugin(QObject, metaclass=PluginMeta):
     @abstractmethod
     def create_tile(self) -> Tile:
         """Build the plugin's tile. Called once by the shell."""
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        """Return the settings this plugin exposes in the Settings page."""
+        return ()
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        """Persist and apply a mapping of setting key to value."""
+        for key, value in values.items():
+            self.ctx.config.set(value, key)
+
+    def retheme(self) -> None:
+        """Refresh colors captured when the plugin built its widgets."""
 
     def header_text(self) -> tuple[str, str]:
         """Return (short label, status color key). Empty label hides the pill."""

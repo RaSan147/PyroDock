@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -120,6 +121,21 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
             p.drawEllipse(QRectF(2.5 * m, 2.5 * m, 11.0 * m, 11.0 * m))
             p.drawEllipse(QRectF(5.5 * m, 2.5 * m, 5.0 * m, 11.0 * m))
             p.drawLine(QPointF(2.7 * m, 8.0 * m), QPointF(13.3 * m, 8.0 * m))
+
+        elif name == "settings":
+            p.drawEllipse(QRectF(5.6 * m, 5.6 * m, 4.8 * m, 4.8 * m))
+            for index in range(8):
+                angle = math.pi * index / 4.0
+                p.drawLine(
+                    QPointF(
+                        8.0 * m + math.cos(angle) * 5.7 * m,
+                        8.0 * m + math.sin(angle) * 5.7 * m,
+                    ),
+                    QPointF(
+                        8.0 * m + math.cos(angle) * 7.1 * m,
+                        8.0 * m + math.sin(angle) * 7.1 * m,
+                    ),
+                )
 
         elif name == "refresh":
             p.drawArc(QRectF(3.0 * m, 3.0 * m, 10.0 * m, 10.0 * m), 35 * 16, 285 * 16)

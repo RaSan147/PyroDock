@@ -1,0 +1,679 @@
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.plugin import Plugin, SettingField
+from .theme import (
+    ACCENT_CHOICES,
+    THEME_CHOICES,
+    Colors,
+    apply_theme_colors,
+    build_stylesheet,
+)
+from .widgets import NoWheelComboBox, ToggleSwitch, get_icon
+
+
+def _default_for(field: SettingField) -> object:
+    if field.default is not None:
+        return field.default
+    if field.kind == "toggle":
+        return False
+    if field.kind == "combo":
+        return field.choices[0][0] if field.choices else ""
+    if field.kind in ("int", "float"):
+        return field.minimum
+    return ""
+
+
+class SettingRow(QWidget):
+    changed = Signal(str, object, bool)
+
+    def __init__(
+        self,
+        field: SettingField,
+        value: object,
+        on_change: Callable[[str, object, bool], None],
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._field = field
+        self._on_change = on_change
+        self._widget: QWidget | None = None
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+
+        text_col = QWidget()
+        text_layout = QVBoxLayout(text_col)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(1)
+        label = QLabel(field.label)
+        label.setObjectName("SettingLabel")
+        text_layout.addWidget(label)
+        if field.description:
+            description = QLabel(field.description)
+            description.setObjectName("SettingDescription")
+            description.setWordWrap(True)
+            text_layout.addWidget(description)
+        layout.addWidget(text_col, 1)
+
+        self._widget = self._build_widget(value)
+        layout.addWidget(
+            self._widget, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+
+    def _emit(self, value: object, immediate: bool) -> None:
+        self.changed.emit(self._field.key, value, immediate)
+
+    def _build_widget(self, value: object) -> QWidget:
+        kind = self._field.kind
+        if kind == "toggle":
+            widget = ToggleSwitch(bool(value))
+            widget.toggled.connect(lambda checked: self._emit(checked, True))
+            return widget
+
+        if kind == "combo":
+            widget = NoWheelComboBox()
+            for choice_value, label in self._field.choices:
+                widget.addItem(label, choice_value)
+            index = widget.findData(value)
+            widget.setCurrentIndex(index if index >= 0 else 0)
+            widget.currentIndexChanged.connect(
+                lambda _index: self._emit(widget.currentData(), True)
+            )
+            return widget
+
+        if kind in ("int", "float"):
+            if kind == "int":
+                widget = NoWheelSpinBox()
+                widget.setRange(int(self._field.minimum), int(self._field.maximum))
+                widget.setSingleStep(int(self._field.step))
+                widget.setValue(int(value))
+            else:
+                widget = NoWheelDoubleSpinBox()
+                widget.setRange(float(self._field.minimum), float(self._field.maximum))
+                widget.setSingleStep(float(self._field.step))
+                decimals = max(0, -math.floor(math.log10(float(self._field.step))))
+                widget.setDecimals(min(6, decimals))
+                widget.setValue(float(value))
+            widget.valueChanged.connect(
+                lambda _value: self._emit(widget.value(), True)
+            )
+            return widget
+
+        if kind == "opacity":
+            container = QWidget()
+            layout = QHBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(65, 100)
+            slider.setValue(int(round(float(value) * 100)))
+            slider.setFixedWidth(140)
+            value_label = QLabel(f"{slider.value()}%")
+            value_label.setFixedWidth(38)
+            value_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            slider.valueChanged.connect(
+                lambda v: (
+                    value_label.setText(f"{v}%"),
+                    self._emit(v / 100.0, True),
+                )
+            )
+            layout.addWidget(slider, 1)
+            layout.addWidget(value_label)
+            self._opacity_slider = slider
+            self._opacity_label = value_label
+            return container
+
+        widget = QLineEdit()
+        widget.setPlaceholderText(self._field.placeholder)
+        if kind == "password":
+            widget.setEchoMode(QLineEdit.EchoMode.Password)
+        widget.setText("" if value is None else str(value))
+        widget.textEdited.connect(lambda text: self._emit(text, False))
+        widget.editingFinished.connect(lambda: self._emit(widget.text(), True))
+        return widget
+
+    def value(self) -> object:
+        kind = self._field.kind
+        if kind == "toggle":
+            return self._widget.isChecked()
+        if kind == "combo":
+            return self._widget.currentData()
+        if kind in ("int", "float"):
+            return self._widget.value()
+        if kind == "opacity":
+            return self._opacity_slider.value() / 100.0
+        return self._widget.text()
+
+    def set_value(self, value: object) -> None:
+        kind = self._field.kind
+        widget = self._widget
+        if kind == "toggle":
+            widget.blockSignals(True)
+            widget.setChecked(bool(value))
+            widget.blockSignals(False)
+        elif kind == "combo":
+            widget.blockSignals(True)
+            index = widget.findData(value)
+            widget.setCurrentIndex(index if index >= 0 else 0)
+            widget.blockSignals(False)
+        elif kind in ("int", "float"):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        elif kind == "opacity":
+            widget.blockSignals(True)
+            widget.setValue(int(round(float(value) * 100)))
+            widget.blockSignals(False)
+        else:
+            widget.blockSignals(True)
+            widget.setText("" if value is None else str(value))
+            widget.blockSignals(False)
+
+
+class NoWheelSpinBox(QSpinBox):
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class _TitleBar(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._drag_origin: QPoint | None = None
+        self.setMouseTracking(True)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self.window().windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+            self._drag_origin = (
+                event.globalPosition().toPoint()
+                - self.window().frameGeometry().topLeft()
+            )
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_origin is not None and (
+            event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self.window().move(
+                event.globalPosition().toPoint() - self._drag_origin
+            )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_origin = None
+        super().mouseReleaseEvent(event)
+
+
+class SettingsDialog(QDialog):
+    def __init__(
+        self,
+        window: QWidget,
+        config,
+        plugins: list[Plugin],
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._window = window
+        self._config = config
+        self._plugins = plugins
+        self._plugin_rows: list[SettingRow] = []
+        self._current_plugin: Plugin | None = None
+        self._tab_buttons: dict[str, QPushButton] = {}
+
+        theme, accent, opacity, animations = self._read_theme_settings()
+        apply_theme_colors(theme, accent)
+        self.setStyleSheet(
+            build_stylesheet(opacity, animations)
+        )
+
+        self.setWindowTitle("Settings")
+        self.setObjectName("SettingsDialog")
+        self.setWindowFlags(
+            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumSize(720, 560)
+        self.resize(820, 620)
+
+        self._build()
+        self._select_plugin(0)
+
+    def _read_theme_settings(self) -> tuple[str, str, float, bool]:
+        theme = str(self._config.get("app", "theme", default="dark"))
+        accent = str(self._config.get("app", "accent", default="blue"))
+        opacity = float(self._config.get("app", "opacity", default=0.86))
+        animations = bool(
+            self._config.get("app", "animations", default=True)
+        )
+        return theme, accent, opacity, animations
+
+    def _build(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        header = _TitleBar()
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(16, 14, 16, 14)
+        header_layout.setSpacing(10)
+
+        mark = QFrame()
+        mark.setObjectName("LogoMark")
+        mark.setFixedSize(34, 34)
+        letter = QLabel("P", mark)
+        letter.setObjectName("LogoLetter")
+        letter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark_layout = QVBoxLayout(mark)
+        mark_layout.setContentsMargins(0, 0, 0, 0)
+        mark_layout.addWidget(letter)
+        header_layout.addWidget(mark)
+
+        text_col = QWidget()
+        text_layout = QVBoxLayout(text_col)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(1)
+        title = QLabel("Settings")
+        title.setObjectName("DialogTitle")
+        subtitle = QLabel("Appearance, plugins, and behavior")
+        subtitle.setObjectName("DialogSubtitle")
+        text_layout.addWidget(title)
+        text_layout.addWidget(subtitle)
+        header_layout.addWidget(text_col, 1)
+
+        close = QPushButton()
+        close.setObjectName("IconButton")
+        close.setFixedSize(26, 26)
+        close.setIcon(get_icon("close", Colors.TEXT_SECONDARY, 14))
+        close.setToolTip("Close settings")
+        close.clicked.connect(self.accept)
+        header_layout.addWidget(close)
+
+        root.addWidget(header)
+        root.addWidget(self._divider())
+
+        tabs = QWidget()
+        tabs_layout = QHBoxLayout(tabs)
+        tabs_layout.setContentsMargins(16, 0, 16, 8)
+        tabs_layout.setSpacing(6)
+        for key, label in (
+            ("general", "General"),
+            ("appearance", "Appearance"),
+            ("plugins", "Plugins"),
+        ):
+            button = QPushButton(label)
+            button.setObjectName("SettingsTab")
+            button.setProperty("active", key == "general")
+            button.clicked.connect(lambda _checked=False, k=key: self._show_page(k))
+            self._tab_buttons[key] = button
+            tabs_layout.addWidget(button)
+        tabs_layout.addStretch(1)
+        root.addWidget(tabs)
+
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._build_general_page())
+        self._stack.addWidget(self._build_appearance_page())
+        self._stack.addWidget(self._build_plugins_page())
+        root.addWidget(self._stack, 1)
+
+        footer = QWidget()
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(16, 0, 16, 14)
+        footer_layout.setSpacing(8)
+        hint = QLabel("Changes save automatically")
+        hint.setObjectName("FooterHint")
+        footer_layout.addWidget(hint)
+        footer_layout.addStretch(1)
+        footer_close = QPushButton("Close")
+        footer_close.setObjectName("Primary")
+        footer_close.clicked.connect(self.accept)
+        footer_layout.addWidget(footer_close)
+        root.addWidget(footer)
+
+    def _divider(self) -> QFrame:
+        divider = QFrame()
+        divider.setObjectName("Divider")
+        divider.setFixedHeight(1)
+        return divider
+
+    def _show_page(self, key: str) -> None:
+        indices = {"general": 0, "appearance": 1, "plugins": 2}
+        self._stack.setCurrentIndex(indices.get(key, 0))
+        for tab_key, button in self._tab_buttons.items():
+            button.setProperty("active", tab_key == key)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _page_header(self, title: str, subtitle: str) -> QWidget:
+        wrapper = QWidget()
+        layout = QVBoxLayout(wrapper)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        title_label = QLabel(title)
+        title_label.setObjectName("PageTitle")
+        text_label = QLabel(subtitle)
+        text_label.setObjectName("PageSubtitle")
+        text_label.setWordWrap(True)
+        layout.addWidget(title_label)
+        layout.addWidget(text_label)
+        return wrapper
+
+    def _card(self) -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setSpacing(12)
+        return card, layout
+
+    def _add_row(
+        self,
+        layout: QVBoxLayout,
+        field: SettingField,
+        value: object,
+        callback: Callable[[str, object, bool], None],
+    ) -> SettingRow:
+        row = SettingRow(field, value, callback)
+        layout.addWidget(row)
+        return row
+
+    def _build_general_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setSpacing(12)
+        layout.addWidget(self._page_header(
+            "Behavior",
+            "Control how the dock opens, collapses, and stays on top.",
+        ))
+        card, card_layout = self._card()
+
+        def apply(key: str, value: object, immediate: bool) -> None:
+            if immediate:
+                self._apply_global(key, value)
+
+        self._add_row(
+            card_layout,
+            SettingField(
+                "animations",
+                "Animated transitions",
+                "toggle",
+                "Animate expand, collapse, and resize.",
+                default=True,
+            ),
+            bool(self._config.get("app", "animations", default=True)),
+            apply,
+        )
+        self._add_row(
+            card_layout,
+            SettingField(
+                "always_on_top",
+                "Always on top",
+                "toggle",
+                "Keep the dock above other windows.",
+                default=True,
+            ),
+            bool(self._config.get("app", "always_on_top", default=True)),
+            apply,
+        )
+        self._add_row(
+            card_layout,
+            SettingField(
+                "pill_action",
+                "Pill click action",
+                "combo",
+                "What clicking a plugin pill does.",
+                choices=(
+                    ("plugin", "Show that plugin"),
+                    ("all", "Show all tiles"),
+                ),
+                default="plugin",
+            ),
+            str(self._config.get("app", "pill_action", default="plugin")),
+            apply,
+        )
+        self._add_row(
+            card_layout,
+            SettingField(
+                "start_expanded",
+                "Start expanded",
+                "toggle",
+                "Open the dock expanded on startup.",
+                default=False,
+            ),
+            bool(self._config.get("app", "start_expanded", default=False)),
+            apply,
+        )
+
+        card_layout.addStretch(1)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _build_appearance_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setSpacing(12)
+        layout.addWidget(self._page_header(
+            "Appearance",
+            "Choose a theme, accent color, and dock opacity.",
+        ))
+        card, card_layout = self._card()
+
+        def apply(key: str, value: object, immediate: bool) -> None:
+            if immediate:
+                self._apply_global(key, value)
+
+        self._add_row(
+            card_layout,
+            SettingField(
+                "theme",
+                "Theme",
+                "combo",
+                "Color scheme for the dock and settings.",
+                choices=THEME_CHOICES,
+                default="dark",
+            ),
+            str(self._config.get("app", "theme", default="dark")),
+            apply,
+        )
+        self._add_row(
+            card_layout,
+            SettingField(
+                "accent",
+                "Accent color",
+                "combo",
+                "Primary accent used by controls and charts.",
+                choices=ACCENT_CHOICES,
+                default="blue",
+            ),
+            str(self._config.get("app", "accent", default="blue")),
+            apply,
+        )
+        self._add_row(
+            card_layout,
+            SettingField(
+                "opacity",
+                "Dock opacity",
+                "opacity",
+                "Transparency of the dock backdrop.",
+                default=0.86,
+            ),
+            float(self._config.get("app", "opacity", default=0.86)),
+            apply,
+        )
+
+        card_layout.addStretch(1)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _build_plugins_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setSpacing(12)
+        layout.addWidget(self._page_header(
+            "Plugins",
+            "Configure individual plugins. Changes apply immediately.",
+        ))
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        left = QWidget()
+        left.setFixedWidth(210)
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        self._plugin_list = QListWidget()
+        self._plugin_list.setObjectName("PluginList")
+        self._plugin_list.currentRowChanged.connect(self._select_plugin)
+        for plugin in self._plugins:
+            self._plugin_list.addItem(plugin.name)
+        left_layout.addWidget(self._plugin_list)
+        body.addWidget(left, 0)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("SettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        content.setObjectName("SettingsContent")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(10)
+        scroll.setWidget(content)
+        body.addWidget(scroll, 1)
+        layout.addLayout(body, 1)
+        self._content_layout = content_layout
+        return page
+
+    def _select_plugin(self, row: int) -> None:
+        if row < 0 or row >= len(self._plugins):
+            self._current_plugin = None
+        else:
+            self._current_plugin = self._plugins[row]
+        self._rebuild_plugin_content()
+
+    def _rebuild_plugin_content(self) -> None:
+        layout = self._content_layout
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        self._plugin_rows = []
+        plugin = self._current_plugin
+        if plugin is None:
+            empty = QLabel("No plugins loaded.")
+            empty.setObjectName("MutedLabel")
+            layout.addWidget(empty)
+            return
+
+        layout.addWidget(self._page_header(plugin.name, f"Plugin settings · {plugin.id}"))
+        fields = plugin.settings_fields()
+        if not fields:
+            empty = QLabel("This plugin does not expose any settings.")
+            empty.setObjectName("MutedLabel")
+            empty.setWordWrap(True)
+            layout.addWidget(empty)
+            layout.addStretch(1)
+            return
+
+        for field in fields:
+            value = plugin.ctx.config.get(field.key, default=_default_for(field))
+            row = SettingRow(field, value, self._on_plugin_changed)
+            self._plugin_rows.append(row)
+            layout.addWidget(row)
+
+        reset = QPushButton("Reset to defaults")
+        reset.setObjectName("Ghost")
+        reset.clicked.connect(lambda: self._reset_plugin(plugin))
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.addStretch(1)
+        row_layout.addWidget(reset)
+        layout.addWidget(row)
+        layout.addStretch(1)
+
+    def _plugin_value(self, plugin: Plugin, field: SettingField) -> object:
+        return plugin.ctx.config.get(field.key, default=_default_for(field))
+
+    def _on_plugin_changed(
+        self, key: str, value: object, immediate: bool
+    ) -> None:
+        if not immediate or self._current_plugin is None:
+            return
+        values = {
+            row._field.key: row.value()
+            for row in self._plugin_rows
+        }
+        self._current_plugin.apply_settings(values)
+        self._config.save()
+
+    def _reset_plugin(self, plugin: Plugin) -> None:
+        for row in self._plugin_rows:
+            row.set_value(_default_for(row._field))
+        values = {row._field.key: row.value() for row in self._plugin_rows}
+        plugin.apply_settings(values)
+        self._config.save()
+
+    def _apply_global(self, key: str, value: object) -> None:
+        self._config.set(value, "app", key)
+        theme = str(self._config.get("app", "theme", default="dark"))
+        accent = str(self._config.get("app", "accent", default="blue"))
+        opacity = float(self._config.get("app", "opacity", default=0.86))
+        animations = bool(
+            self._config.get("app", "animations", default=True)
+        )
+        apply_theme_colors(theme, accent)
+        self.setStyleSheet(build_stylesheet(opacity, animations))
+        self._window.apply_theme(theme, accent, opacity)
+        if key == "animations":
+            self._window.set_animations_enabled(bool(value))
+        elif key == "always_on_top":
+            self._window.set_always_on_top(bool(value))
+        elif key == "pill_action":
+            self._window.set_pill_action(str(value))
+        self._config.save()
+
+    def accept(self) -> None:
+        self._config.save()
+        super().accept()

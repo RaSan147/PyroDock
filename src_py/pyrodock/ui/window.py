@@ -23,8 +23,14 @@ from ..config import Config
 from ..core.plugin import Plugin, PluginContext
 from .chrome import apply_backdrop
 from .icons import get_icon
-from .theme import Colors, STYLESHEET
-from .widgets import Header, Pill, ResizeHandle, Tile
+from .settings import SettingsDialog
+from .theme import (
+    Colors,
+    apply_theme_colors,
+    bg_with_alpha,
+    build_stylesheet,
+)
+from .widgets import ActionButton, Header, Pill, ResizeHandle, Tile
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +55,9 @@ class DockWindow(QWidget):
         self._expanded = False
         self._expanded_upward = False
         self._expanded_height = 0
+        self._animations = True
+        self._pill_action = "plugin"
+        self._settings_dialog: SettingsDialog | None = None
 
         self.setWindowTitle("PyroDock")
         QApplication.setQuitOnLastWindowClosed(False)
@@ -60,7 +69,17 @@ class DockWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(MIN_WIDTH, COLLAPSED_HEIGHT)
         self.setMaximumWidth(MAX_WIDTH)
-        self.setStyleSheet(STYLESHEET)
+        theme = str(self._config.get("app", "theme", default="dark"))
+        accent = str(self._config.get("app", "accent", default="blue"))
+        self._opacity = float(self._config.get("app", "opacity", default=0.86))
+        self._animations = bool(
+            self._config.get("app", "animations", default=True)
+        )
+        self._pill_action = str(
+            self._config.get("app", "pill_action", default="plugin")
+        )
+        apply_theme_colors(theme, accent)
+        self.setStyleSheet(build_stylesheet(self._opacity, self._animations))
         self.setObjectName("Root")
 
         self._build_shell()
@@ -71,6 +90,7 @@ class DockWindow(QWidget):
         m = QMenu(self)
         m.addAction("Collapse" if self._expanded else "Expand", self._toggle_expanded)
         m.addSeparator()
+        m.addAction("Settings", self.open_settings)
         pills_menu = m.addMenu("Pills")
         self._add_pill_actions(pills_menu)
         m.addSeparator()
@@ -100,6 +120,8 @@ class DockWindow(QWidget):
         self._footer = QWidget()
         footer = QHBoxLayout(self._footer)
         footer.setContentsMargins(0, 0, 5, 2)
+        self._settings_button = ActionButton("settings", "Settings", self.open_settings)
+        footer.addWidget(self._settings_button)
         footer.addStretch(1)
         self._size_grip = ResizeHandle(self._footer)
         footer.addWidget(self._size_grip)
@@ -160,8 +182,14 @@ class DockWindow(QWidget):
         self._refresh_pills()
         if not self._plugins:
             log.warning("no plugins loaded")
-        elif self._config.get("window", "expanded", default=False):
-            self._expand(animated=False)
+        else:
+            start_expanded = self._config.get(
+                "app", "start_expanded", default=None
+            )
+            if start_expanded is None:
+                start_expanded = self._config.get("window", "expanded", default=False)
+            if start_expanded:
+                self._expand(animated=False)
 
     def _refresh_pills(self) -> None:
         subtext = ""
@@ -232,6 +260,10 @@ class DockWindow(QWidget):
             tile.setVisible(plugin_id is None or pid == plugin_id)
 
     def _on_pill_click(self, plugin: Plugin) -> None:
+        if self._pill_action == "all":
+            self._show_only_plugin(None)
+            self._expand(animated=True, force_resize=True)
+            return
         if self._expanded and self._active_plugin_id == plugin.id:
             self._collapse(animated=True)
             return
@@ -252,11 +284,63 @@ class DockWindow(QWidget):
             self._show_only_plugin(None)
             self._expand(animated=True)
 
+    def open_settings(self) -> None:
+        if self._settings_dialog is None:
+            self._settings_dialog = SettingsDialog(
+                self, self._config, self._plugins, self
+            )
+        self._settings_dialog.show()
+        self._settings_dialog.raise_()
+        self._settings_dialog.activateWindow()
+
+    def apply_theme(self, theme: str | None = None, accent: str | None = None, opacity: float | None = None) -> None:
+        theme = str(
+            theme or self._config.get("app", "theme", default="dark")
+        )
+        accent = str(
+            accent or self._config.get("app", "accent", default="blue")
+        )
+        self._opacity = float(
+            opacity
+            if opacity is not None
+            else self._config.get("app", "opacity", default=0.86)
+        )
+        apply_theme_colors(theme, accent)
+        self.setStyleSheet(build_stylesheet(self._opacity, self._animations))
+        self._apply_backdrop()
+        self._retheme_all()
+
+    def _retheme_all(self) -> None:
+        self._header.retheme()
+        for tile in self._tiles:
+            tile.retheme()
+        for plugin in self._plugins:
+            retheme = getattr(plugin, "retheme", None)
+            if retheme is not None:
+                retheme()
+
+    def set_animations_enabled(self, enabled: bool) -> None:
+        self._animations = bool(enabled)
+        if not self._animations:
+            self._anim.stop()
+
+    def set_always_on_top(self, enabled: bool) -> None:
+        flags = self.windowFlags()
+        if enabled:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        else:
+            flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.show()
+
+    def set_pill_action(self, action: str) -> None:
+        self._pill_action = action
+
     def _expand(self, animated: bool = True, force_resize: bool = False) -> None:
         if self._expanded and not force_resize:
             return
         self._expanded = True
-        self._header.chevron.setIcon(get_icon("chevron-up", Colors.TEXT_SECONDARY, 15))
+        self._header.set_chevron("chevron-up", 15)
         self._header.chevron.setToolTip("Collapse dock")
         self._header.chevron.setAccessibleName("Collapse dock")
         self._scroll.setVisible(True)
@@ -298,7 +382,7 @@ class DockWindow(QWidget):
             return
         self._expanded = False
         self.setMinimumHeight(COLLAPSED_HEIGHT)
-        self._header.chevron.setIcon(get_icon("chevron-down", Colors.TEXT_SECONDARY, 15))
+        self._header.set_chevron("chevron-down", 15)
         self._header.chevron.setToolTip("Expand dock")
         self._header.chevron.setAccessibleName("Expand dock")
         self._size_grip.setVisible(False)
@@ -318,7 +402,7 @@ class DockWindow(QWidget):
         self._anim.stop()
         y = self.y() if target_y is None else target_y
         target = QRect(self.x(), y, self.width(), target_height)
-        if not animated:
+        if not animated or not self._animations:
             self.setGeometry(target)
             self._finish_resize_animation()
             return
@@ -397,5 +481,6 @@ class DockWindow(QWidget):
         QApplication.quit()
 
     def _apply_backdrop(self) -> None:
-        style = apply_backdrop(self, style="auto")
+        tint = bg_with_alpha(Colors.BG, self._opacity)
+        style = apply_backdrop(self, style="auto", acrylic_tint=tint)
         log.debug("backdrop=%s", style)

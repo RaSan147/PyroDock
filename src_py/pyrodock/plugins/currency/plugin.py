@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...ui.widgets import ActionButton, SearchableComboBox, Tile
 from .converter import format_conversion, format_converted_value, parse_currencies, parse_rate
 
@@ -25,7 +25,6 @@ log = logging.getLogger(__name__)
 
 CURRENCY_API_URL = "https://api.frankfurter.dev/v2"
 CURRENCY_LIST_URL = f"{CURRENCY_API_URL}/currencies"
-RATE_REFRESH_MS = 15 * 60 * 1000
 _CURRENCY_CODE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 
 
@@ -43,6 +42,9 @@ class CurrencyPlugin(Plugin):
         self._source = self._configured_currency("from")
         self._target = self._configured_currency("to")
         self._amount = self._configured_amount()
+        self._refresh_minutes = float(
+            self.ctx.config.get("refresh_interval_minutes", default=15)
+        )
         self._currencies: dict[str, str] = {}
         self._currency_list_error = ""
         self._rate: Decimal | None = None
@@ -59,9 +61,63 @@ class CurrencyPlugin(Plugin):
 
         self._refresh_timer = QTimer(self)
         self._refresh_timer.timeout.connect(self._request_rate)
-        self._refresh_timer.start(RATE_REFRESH_MS)
+        self._refresh_timer.start(int(self._refresh_minutes * 60 * 1000))
         self._load_currencies()
         self._request_rate()
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "from",
+                "Source currency",
+                "text",
+                "ISO currency code for the amount source.",
+                default="",
+                placeholder="USD",
+            ),
+            SettingField(
+                "to",
+                "Target currency",
+                "text",
+                "ISO currency code for the conversion target.",
+                default="",
+                placeholder="EUR",
+            ),
+            SettingField(
+                "refresh_interval_minutes",
+                "Refresh interval",
+                "int",
+                "How often to fetch exchange rates.",
+                minimum=1,
+                maximum=1440,
+                step=1,
+                default=15,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        if "from" in values or "to" in values:
+            self._source = str(values.get("from", self._source)).strip().upper()
+            self._target = str(values.get("to", self._target)).strip().upper()
+            if (
+                self._source_combo is not None
+                and self._target_combo is not None
+            ):
+                self._populate_combo(self._source_combo, self._source)
+                self._populate_combo(self._target_combo, self._target)
+                self._source = self._source_combo.currentData() or ""
+                self._target = self._target_combo.currentData() or ""
+            self._request_rate()
+        if "refresh_interval_minutes" in values:
+            self._set_refresh_interval(
+                float(values["refresh_interval_minutes"])
+            )
+
+    def _set_refresh_interval(self, minutes: float) -> None:
+        self._refresh_minutes = max(1.0, minutes)
+        self._refresh_timer.stop()
+        self._refresh_timer.start(int(self._refresh_minutes * 60 * 1000))
 
     def create_tile(self) -> Tile:
         tile = Tile(self.icon)
