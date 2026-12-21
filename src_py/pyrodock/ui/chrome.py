@@ -50,15 +50,24 @@ def apply_backdrop(widget, style: str = "auto", acrylic_tint: str = "1e1e1ecc") 
         except Exception:
             pass
 
+    if style == "solid":
+        try:
+            dark = ctypes.c_int(0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
+            return "solid"
+        except Exception:
+            pass
+
     _apply_acrylic(hwnd, acrylic_tint)
     return "acrylic"
 
 
 def _apply_acrylic(hwnd: int, tint: str) -> None:
-    r = int(tint[0:2], 16)
-    g = int(tint[2:4], 16)
-    b = int(tint[4:6], 16)
-    a = int(tint[6:8], 16)
+    value = tint.lstrip("#")
+    r = int(value[0:2], 16)
+    g = int(value[2:4], 16)
+    b = int(value[4:6], 16)
+    a = int(value[6:8], 16)
     gradient = (a << 24) | (b << 16) | (g << 8) | r
 
     policy = _ACCENT_POLICY(

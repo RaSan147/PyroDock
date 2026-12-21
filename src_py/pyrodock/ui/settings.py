@@ -2,14 +2,10 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 from typing import Callable
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
-    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
@@ -30,6 +26,7 @@ from PySide6.QtWidgets import (
 from ..core.plugin import Plugin, SettingField
 from .theme import (
     ACCENT_CHOICES,
+    BACKDROP_CHOICES,
     THEME_CHOICES,
     Colors,
     apply_theme_colors,
@@ -231,41 +228,15 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
         event.ignore()
 
 
-class _TitleBar(QWidget):
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self._drag_origin: QPoint | None = None
-        self.setMouseTracking(True)
+class SettingsPanel(QWidget):
+    """Settings UI integrated into the dock (no separate dialog).
 
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            handle = self.window().windowHandle()
-            if handle is not None and handle.startSystemMove():
-                event.accept()
-                return
-            self._drag_origin = (
-                event.globalPosition().toPoint()
-                - self.window().frameGeometry().topLeft()
-            )
-        super().mousePressEvent(event)
+    Emits ``closed`` when the user taps back / close so the dock can
+    switch back to the tiles view.
+    """
 
-    def mouseMoveEvent(self, event) -> None:
-        if self._drag_origin is not None and (
-            event.buttons() & Qt.MouseButton.LeftButton
-        ):
-            self.window().move(
-                event.globalPosition().toPoint() - self._drag_origin
-            )
-            event.accept()
-            return
-        super().mouseMoveEvent(event)
+    closed = Signal()
 
-    def mouseReleaseEvent(self, event) -> None:
-        self._drag_origin = None
-        super().mouseReleaseEvent(event)
-
-
-class SettingsDialog(QDialog):
     def __init__(
         self,
         window: QWidget,
@@ -283,42 +254,45 @@ class SettingsDialog(QDialog):
         self._all_rows: list[SettingRow] = []
         self._search_edit: QLineEdit | None = None
 
-        theme, accent, opacity, animations = self._read_theme_settings()
+        theme, accent, opacity, animations, _ = self._read_theme_settings()
         apply_theme_colors(theme, accent)
-        self.setStyleSheet(
-            build_stylesheet(opacity, animations)
-        )
-
-        self.setWindowTitle("Settings")
-        self.setObjectName("SettingsDialog")
-        self.setWindowFlags(
-            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
-        )
+        self.setStyleSheet(build_stylesheet(opacity, animations))
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setMinimumSize(720, 560)
-        self.resize(820, 620)
 
         self._build()
         self._select_plugin(0)
 
-    def _read_theme_settings(self) -> tuple[str, str, float, bool]:
+    def _read_theme_settings(self) -> tuple[str, str, float, bool, str]:
         theme = str(self._config.get("app", "theme", default="dark"))
         accent = str(self._config.get("app", "accent", default="blue"))
         opacity = float(self._config.get("app", "opacity", default=0.86))
         animations = bool(
             self._config.get("app", "animations", default=True)
         )
-        return theme, accent, opacity, animations
+        backdrop = str(
+            self._config.get("app", "backdrop", default="mica")
+        )
+        return theme, accent, opacity, animations, backdrop
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        header = _TitleBar()
+        # Header with back button
+        header = QWidget()
+        header.setFixedHeight(50)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(16, 14, 16, 14)
-        header_layout.setSpacing(10)
+        header_layout.setContentsMargins(8, 4, 8, 4)
+        header_layout.setSpacing(6)
+
+        back = QPushButton()
+        back.setObjectName("IconButton")
+        back.setFixedSize(24, 24)
+        back.setIcon(get_icon("chevron-left", Colors.TEXT_SECONDARY, 14))
+        back.setToolTip("Back to dock")
+        back.clicked.connect(self.closed.emit)
+        header_layout.addWidget(back)
 
         mark = QFrame()
         mark.setObjectName("LogoMark")
@@ -336,20 +310,13 @@ class SettingsDialog(QDialog):
         text_layout.setContentsMargins(0, 0, 0, 0)
         text_layout.setSpacing(1)
         title = QLabel("Settings")
-        title.setObjectName("DialogTitle")
+        title.setObjectName("PageTitle")
         subtitle = QLabel("Appearance, plugins, and behavior")
-        subtitle.setObjectName("DialogSubtitle")
+        subtitle.setObjectName("PageSubtitle")
         text_layout.addWidget(title)
         text_layout.addWidget(subtitle)
         header_layout.addWidget(text_col, 1)
-
-        close = QPushButton()
-        close.setObjectName("IconButton")
-        close.setFixedSize(26, 26)
-        close.setIcon(get_icon("close", Colors.TEXT_SECONDARY, 14))
-        close.setToolTip("Close settings")
-        close.clicked.connect(self.accept)
-        header_layout.addWidget(close)
+        header_layout.addStretch(1)
 
         root.addWidget(header)
         root.addWidget(self._divider())
@@ -417,10 +384,6 @@ class SettingsDialog(QDialog):
         reset_btn.setFixedHeight(26)
         reset_btn.clicked.connect(self._reset_all)
         footer_layout.addWidget(reset_btn)
-        footer_close = QPushButton("Close")
-        footer_close.setObjectName("Primary")
-        footer_close.clicked.connect(self.accept)
-        footer_layout.addWidget(footer_close)
         root.addWidget(footer)
 
     def _divider(self) -> QFrame:
@@ -474,11 +437,6 @@ class SettingsDialog(QDialog):
     def _filter_settings(self, query: str) -> None:
         for row in self._all_rows:
             row.set_visible(row.matches_query(query))
-        # Collapse empty plugin sections when no rows match
-        if self._current_plugin is not None:
-            visible = any(row.is_visible() for row in self._plugin_rows)
-            # The content layout still shows the header even when filtered out;
-            # that is acceptable for a search filter.
 
     def _build_general_page(self) -> QWidget:
         page = QWidget()
@@ -560,7 +518,7 @@ class SettingsDialog(QDialog):
         layout.setSpacing(12)
         layout.addWidget(self._page_header(
             "Appearance",
-            "Choose a theme, accent color, and dock opacity.",
+            "Choose a theme, backdrop, accent color, and dock opacity.",
         ))
         card, card_layout = self._card()
 
@@ -574,11 +532,24 @@ class SettingsDialog(QDialog):
                 "theme",
                 "Theme",
                 "combo",
-                "Color scheme for the dock and settings.",
+                "Color scheme for the dock.",
                 choices=THEME_CHOICES,
                 default="dark",
             ),
             str(self._config.get("app", "theme", default="dark")),
+            apply,
+        )
+        self._add_row(
+            card_layout,
+            SettingField(
+                "backdrop",
+                "Backdrop",
+                "combo",
+                "Window background style (glass effects).",
+                choices=BACKDROP_CHOICES,
+                default="mica",
+            ),
+            str(self._config.get("app", "backdrop", default="mica")),
             apply,
         )
         self._add_row(
@@ -702,9 +673,6 @@ class SettingsDialog(QDialog):
         layout.addWidget(row)
         layout.addStretch(1)
 
-    def _plugin_value(self, plugin: Plugin, field: SettingField) -> object:
-        return plugin.ctx.config.get(field.key, default=_default_for(field))
-
     def _on_plugin_changed(
         self, key: str, value: object, immediate: bool
     ) -> None:
@@ -725,16 +693,19 @@ class SettingsDialog(QDialog):
         self._config.save()
 
     def _apply_global(self, key: str, value: object) -> None:
-        self._config.set(value, "app", key)
+        self._config.set_app(key, value)
         theme = str(self._config.get("app", "theme", default="dark"))
         accent = str(self._config.get("app", "accent", default="blue"))
         opacity = float(self._config.get("app", "opacity", default=0.86))
         animations = bool(
             self._config.get("app", "animations", default=True)
         )
+        backdrop = str(
+            self._config.get("app", "backdrop", default="mica")
+        )
         apply_theme_colors(theme, accent)
         self.setStyleSheet(build_stylesheet(opacity, animations))
-        self._window.apply_theme(theme, accent, opacity)
+        self._window.apply_theme(theme, accent, opacity, backdrop)
         if key == "animations":
             self._window.set_animations_enabled(bool(value))
         elif key == "always_on_top":
@@ -762,11 +733,11 @@ class SettingsDialog(QDialog):
             "theme": "dark",
             "accent": "blue",
             "opacity": 0.86,
+            "backdrop": "mica",
         }
         for key, value in defaults.items():
             self._config.set_app(key, value)
         self._config.flush()
-        # Refresh the dialog rows
         self._refresh_rows()
 
     def _refresh_rows(self) -> None:
@@ -776,9 +747,12 @@ class SettingsDialog(QDialog):
         animations = bool(
             self._config.get("app", "animations", default=True)
         )
+        backdrop = str(
+            self._config.get("app", "backdrop", default="mica")
+        )
         apply_theme_colors(theme, accent)
         self.setStyleSheet(build_stylesheet(opacity, animations))
-        self._window.apply_theme(theme, accent, opacity)
+        self._window.apply_theme(theme, accent, opacity, backdrop)
 
     def _export_config(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -818,7 +792,3 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, "Import complete", "Configuration imported successfully.")
         except Exception as exc:
             QMessageBox.warning(self, "Import failed", str(exc))
-
-    def accept(self) -> None:
-        self._config.flush()
-        super().accept()

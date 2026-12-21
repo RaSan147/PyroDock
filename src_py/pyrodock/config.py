@@ -25,6 +25,7 @@ class AppConfig:
     always_on_top: bool = True
     pill_action: str = "plugin"
     start_expanded: bool = False
+    backdrop: str = "mica"
 
     @classmethod
     def field_defaults(cls) -> dict[str, Any]:
@@ -69,7 +70,7 @@ class AppConfig:
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
-        for f in dc_fields(cls):
+        for f in dc_fields(self.__class__):
             value = getattr(self, f.name)
             if value is not None:
                 result[f.name] = value
@@ -87,8 +88,9 @@ class Config(QObject):
 
     changed = Signal(str, object)
 
-    _VALID_THEMES = ("system", "dark", "midnight", "oled", "light")
+    _VALID_THEMES = ("system", "dark", "light")
     _VALID_ACCENTS = ("blue", "violet", "emerald", "amber", "rose")
+    _VALID_BACKDROPS = ("hyperglass", "mica", "acrylic", "solid")
     _VALID_PILL_ACTIONS = ("plugin", "all")
 
     def __init__(self, path: Path):

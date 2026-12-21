@@ -6,7 +6,8 @@ from typing import Literal
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
-ThemePreference = Literal["system", "dark", "midnight", "oled", "light"]
+ThemePreference = Literal["system", "dark", "light"]
+BackdropPreference = Literal["hyperglass", "mica", "acrylic", "solid"]
 AccentPreference = Literal["blue", "violet", "emerald", "amber", "rose"]
 
 
@@ -41,34 +42,6 @@ THEMES: dict[str, Theme] = {
         border="rgba(255, 255, 255, 0.09)",
         border_strong="rgba(255, 255, 255, 0.16)",
     ),
-    "midnight": Theme(
-        name="midnight",
-        label="Midnight",
-        dark=True,
-        bg="#0a0b12",
-        surface="#131523",
-        surface_alt="#1a1d31",
-        surface_hover="#232743",
-        text="#e8e9f5",
-        text_secondary="#9ca3bf",
-        text_muted="#666c88",
-        border="rgba(255, 255, 255, 0.08)",
-        border_strong="rgba(255, 255, 255, 0.15)",
-    ),
-    "oled": Theme(
-        name="oled",
-        label="OLED",
-        dark=True,
-        bg="#000000",
-        surface="#08090c",
-        surface_alt="#0e1015",
-        surface_hover="#161920",
-        text="#eceef4",
-        text_secondary="#9aa1af",
-        text_muted="#5f6572",
-        border="rgba(255, 255, 255, 0.07)",
-        border_strong="rgba(255, 255, 255, 0.13)",
-    ),
     "light": Theme(
         name="light",
         label="Light",
@@ -88,9 +61,14 @@ THEMES: dict[str, Theme] = {
 THEME_CHOICES: tuple[tuple[str, str], ...] = (
     ("system", "System"),
     ("dark", THEMES["dark"].label),
-    ("midnight", THEMES["midnight"].label),
-    ("oled", THEMES["oled"].label),
     ("light", THEMES["light"].label),
+)
+
+BACKDROP_CHOICES: tuple[tuple[str, str], ...] = (
+    ("hyperglass", "HyperGlass"),
+    ("mica", "Mica"),
+    ("acrylic", "Acrylic"),
+    ("solid", "Solid"),
 )
 
 ACCENTS: dict[str, str] = {
@@ -480,11 +458,6 @@ QMenu::separator {{
     margin: 4px 8px;
 }}
 QDialog {{
-    background: {Colors.DIALOG_BG};
-    border: 1px solid {Colors.DIALOG_BORDER};
-    border-radius: 14px;
-}}
-QDialog#SettingsDialog {{
     background: {Colors.DIALOG_BG};
     border: 1px solid {Colors.DIALOG_BORDER};
     border-radius: 14px;

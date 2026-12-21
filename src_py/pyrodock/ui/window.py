@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QMenu,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -22,8 +23,7 @@ from PySide6.QtWidgets import (
 from ..config import Config
 from ..core.plugin import Plugin, PluginContext
 from .chrome import apply_backdrop
-from .icons import get_icon
-from .settings import SettingsDialog
+from .settings import SettingsPanel
 from .theme import (
     Colors,
     apply_theme_colors,
@@ -57,7 +57,9 @@ class DockWindow(QWidget):
         self._expanded_height = 0
         self._animations = True
         self._pill_action = "plugin"
-        self._settings_dialog: SettingsDialog | None = None
+        self._settings_panel: SettingsPanel | None = None
+        self._stack: QStackedWidget | None = None
+        self._tiles_scroll: QScrollArea | None = None
 
         self.setWindowTitle("PyroDock")
         QApplication.setQuitOnLastWindowClosed(False)
@@ -72,6 +74,9 @@ class DockWindow(QWidget):
         theme = str(self._config.get("app", "theme", default="dark"))
         accent = str(self._config.get("app", "accent", default="blue"))
         self._opacity = float(self._config.get("app", "opacity", default=0.86))
+        self._backdrop = str(
+            self._config.get("app", "backdrop", default="mica")
+        )
         self._animations = bool(
             self._config.get("app", "animations", default=True)
         )
@@ -107,15 +112,18 @@ class DockWindow(QWidget):
         self._tiles_layout.setContentsMargins(6, 0, 6, 6)
         self._tiles_layout.setSpacing(TILE_GAP)
 
-        self._scroll = QScrollArea()
-        self._scroll.setWidget(self._tiles_host)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._scroll.setObjectName("TileScroll")
-        self._scroll.setStyleSheet("QScrollArea, QWidget { background: transparent; }")
-        self._scroll.verticalScrollBar().setSingleStep(30)
-        self._scroll.setVisible(False)
+        self._tiles_scroll = QScrollArea()
+        self._tiles_scroll.setWidget(self._tiles_host)
+        self._tiles_scroll.setWidgetResizable(True)
+        self._tiles_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._tiles_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._tiles_scroll.setObjectName("TileScroll")
+        self._tiles_scroll.setStyleSheet("QScrollArea, QWidget { background: transparent; }")
+        self._tiles_scroll.verticalScrollBar().setSingleStep(30)
+        self._tiles_scroll.setVisible(False)
+
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._tiles_scroll)
 
         self._footer = QWidget()
         footer = QHBoxLayout(self._footer)
@@ -133,7 +141,7 @@ class DockWindow(QWidget):
         self._root_layout.setContentsMargins(0, 0, 0, 0)
         self._root_layout.setSpacing(0)
         self._root_layout.addWidget(self._header)
-        self._root_layout.addWidget(self._scroll)
+        self._root_layout.addWidget(self._stack)
         self._root_layout.addWidget(self._footer)
 
         self._anim = QPropertyAnimation(self, b"geometry")
@@ -286,15 +294,29 @@ class DockWindow(QWidget):
             self._expand(animated=True)
 
     def open_settings(self) -> None:
-        if self._settings_dialog is None:
-            self._settings_dialog = SettingsDialog(
+        if not self._expanded:
+            self._show_only_plugin(None)
+            self._expand(animated=False)
+        if self._settings_panel is None:
+            self._settings_panel = SettingsPanel(
                 self, self._config, self._plugins, self
             )
-        self._settings_dialog.show()
-        self._settings_dialog.raise_()
-        self._settings_dialog.activateWindow()
+            self._settings_panel.closed.connect(self._close_settings)
+            self._stack.addWidget(self._settings_panel)
+        self._stack.setCurrentWidget(self._settings_panel)
+        self._tiles_scroll.hide()
 
-    def apply_theme(self, theme: str | None = None, accent: str | None = None, opacity: float | None = None) -> None:
+    def _close_settings(self) -> None:
+        self._stack.setCurrentWidget(self._tiles_scroll)
+        self._tiles_scroll.show()
+
+    def apply_theme(
+        self,
+        theme: str | None = None,
+        accent: str | None = None,
+        opacity: float | None = None,
+        backdrop: str | None = None,
+    ) -> None:
         theme = str(
             theme or self._config.get("app", "theme", default="dark")
         )
@@ -305,6 +327,9 @@ class DockWindow(QWidget):
             opacity
             if opacity is not None
             else self._config.get("app", "opacity", default=0.86)
+        )
+        self._backdrop = str(
+            backdrop or self._config.get("app", "backdrop", default="mica")
         )
         apply_theme_colors(theme, accent)
         self.setStyleSheet(build_stylesheet(self._opacity, self._animations))
@@ -344,7 +369,7 @@ class DockWindow(QWidget):
         self._header.set_chevron("chevron-up", 15)
         self._header.chevron.setToolTip("Collapse dock")
         self._header.chevron.setAccessibleName("Collapse dock")
-        self._scroll.setVisible(True)
+        self._tiles_scroll.setVisible(True)
         self._footer.setVisible(True)
 
         visible_tiles = [t for t in self._tiles if not t.isHidden()]
@@ -391,9 +416,13 @@ class DockWindow(QWidget):
         self._animate_height(COLLAPSED_HEIGHT, animated, target_y=target_y)
 
     def _set_layout_order(self, upward: bool) -> None:
-        for w in (self._header, self._scroll, self._footer):
+        for w in (self._header, self._stack, self._footer):
             self._root_layout.removeWidget(w)
-        order = (self._footer, self._scroll, self._header) if upward else (self._header, self._scroll, self._footer)
+        order = (
+            (self._footer, self._stack, self._header)
+            if upward
+            else (self._header, self._stack, self._footer)
+        )
         for w in order:
             self._root_layout.addWidget(w)
         self._tiles_layout.setContentsMargins(6, 6, 6, 0) if upward else self._tiles_layout.setContentsMargins(6, 0, 6, 6)
@@ -416,7 +445,7 @@ class DockWindow(QWidget):
             self.setMinimumHeight(min(MIN_EXPANDED_HEIGHT, self.height()))
             self._size_grip.setVisible(True)
         else:
-            self._scroll.hide()
+            self._tiles_scroll.hide()
             self._footer.hide()
 
     def _restore_geometry(self) -> None:
@@ -483,5 +512,5 @@ class DockWindow(QWidget):
 
     def _apply_backdrop(self) -> None:
         tint = bg_with_alpha(Colors.BG, self._opacity)
-        style = apply_backdrop(self, style="auto", acrylic_tint=tint)
+        style = apply_backdrop(self, style=self._backdrop, acrylic_tint=tint)
         log.debug("backdrop=%s", style)
