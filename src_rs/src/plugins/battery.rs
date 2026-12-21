@@ -477,13 +477,14 @@ fn draw_battery_chart(
     let segments = split_time_segments(&visible, MAX_GAP);
 
     for segment in &segments {
+        let color = sample_color(segment.last().map(|(_, p)| *p).unwrap_or(50.0));
         if segment.len() == 1 {
             let (at, pct) = segment[0];
             let pt = point(to_x(at), to_y(pct));
             window.paint_quad(quad(
                 Bounds::new(point(pt.x - px(3.), pt.y - px(3.)), size(px(6.), px(6.))),
                 px(3.),
-                sample_color(pct),
+                color,
                 px(0.),
                 transparent_black(),
                 Default::default(),
@@ -491,25 +492,38 @@ fn draw_battery_chart(
             continue;
         }
 
-        let mut builder = PathBuilder::stroke(px(1.6));
+        let mut builder = PathBuilder::stroke(px(2.0));
         builder.move_to(point(to_x(segment[0].0), to_y(segment[0].1)));
         for sample in segment.iter().skip(1) {
             builder.line_to(point(to_x(sample.0), to_y(sample.1)));
         }
         if let Ok(path) = builder.build() {
-            window.paint_path(path, color::ACCENT());
+            window.paint_path(path, color);
+        }
+
+        for (at, pct) in segment.iter() {
+            let pt = point(to_x(*at), to_y(*pct));
+            window.paint_quad(quad(
+                Bounds::new(point(pt.x - px(2.), pt.y - px(2.)), size(px(4.), px(4.))),
+                px(2.),
+                sample_color(*pct),
+                px(0.),
+                transparent_black(),
+                Default::default(),
+            ));
         }
     }
 
     if let Some(last_segment) = segments.last() {
         let last = last_segment.last().expect("segments are non-empty");
+        let color = sample_color(last.1);
         let end = segment_end(last_segment, now, true);
         if f32::from(to_x(last.0)) < f32::from(to_x(end)) {
-            let mut tail = PathBuilder::stroke(px(1.6));
+            let mut tail = PathBuilder::stroke(px(2.0));
             tail.move_to(point(to_x(last.0), to_y(last.1)));
             tail.line_to(point(to_x(end), to_y(last.1)));
             if let Ok(path) = tail.build() {
-                window.paint_path(path, color::ACCENT());
+                window.paint_path(path, color);
             }
         }
     }
@@ -517,13 +531,17 @@ fn draw_battery_chart(
     let Some((mx, my)) = hover else {
         return;
     };
-    if mx < f32::from(left) || mx > f32::from(right) || my < f32::from(top) || my > f32::from(bottom)
+    let left_local = f32::from(px(2.));
+    let right_local = f32::from(bounds.size.width - px(2.));
+    let top_local = f32::from(px(2.));
+    let bottom_local = f32::from(bounds.size.height - px(2.));
+    if mx < left_local || mx > right_local || my < top_local || my > bottom_local
     {
         return;
     }
 
     let span_secs = span.as_secs_f32().max(1.0);
-    let ratio = ((mx - f32::from(left)) / width).clamp(0.0, 1.0);
+    let ratio = ((mx - left_local) / width).clamp(0.0, 1.0);
     let target_secs = ratio * span_secs;
     let target = start
         .checked_add(Duration::from_secs_f32(target_secs))
@@ -551,8 +569,9 @@ fn draw_battery_chart(
     };
     let pt = point(to_x(at), to_y(pct));
 
+    let abs_mx = bounds.origin.x + px(mx);
     window.paint_quad(fill(
-        Bounds::new(point(px(mx), top), size(px(1.), px(height))),
+        Bounds::new(point(abs_mx, top), size(px(1.), px(height))),
         rgba(0xffffff30),
     ));
 
@@ -566,7 +585,8 @@ fn draw_battery_chart(
     ));
 
     let tip = format!("{} · {}%", format_sample_time(at), pct as u8);
-    draw_chart_tooltip(window, app, &tip, (mx, my), bounds);
+    let abs_cursor = (f32::from(bounds.origin.x) + mx, f32::from(bounds.origin.y) + my);
+    draw_chart_tooltip(window, app, &tip, abs_cursor, bounds);
 }
 
 /// Time-based line graph of one device's percent history with a hover tooltip

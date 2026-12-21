@@ -83,7 +83,7 @@ fn svg(path: &str) -> Option<String> {
         ),
         "activity" => icon!(r#"<path d="M3 12h4l3-8 4 16 3-8h4"/>"#),
         "battery" => icon!(
-            r#"<rect x="3" y="7" width="15" height="10" rx="1"/><path d="M18 11h2M18 13h2M18 15h2M18 9h2"/>"#
+            r#"<rect x="3" y="7" width="13" height="10" rx="1"/><path d="M16 9h4M16 15h4"/>"#
         ),
         "battery-low" => icon!(
             r#"<rect x="3" y="7" width="15" height="10" rx="1"/><path d="M18 11h2M18 13h2"/><path d="M12 12h3v2h-3z" fill="currentColor" stroke="none"/>"#

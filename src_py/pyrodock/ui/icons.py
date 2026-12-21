@@ -253,9 +253,11 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
             p.drawEllipse(QRectF(4.5 * m, 4.5 * m, 7.0 * m, 7.0 * m))
 
         elif name == "battery":
-            p.drawRoundedRect(QRectF(3.5 * m, 4.0 * m, 7.5 * m, 7.0 * m), 1.0 * m, 1.0 * m)
-            p.drawRect(QRectF(11.0 * m, 6.5 * m, 2.0 * m, 4.0 * m))
-            p.drawRect(QRectF(5.5 * m, 5.5 * m, 4.0 * m, 4.0 * m))
+            p.drawRoundedRect(QRectF(3.0 * m, 4.0 * m, 8.0 * m, 8.0 * m), 1.0 * m, 1.0 * m)
+            p.drawRect(QRectF(11.0 * m, 6.0 * m, 2.0 * m, 5.0 * m))
+            p.drawLine(QPointF(5.0 * m, 5.5 * m), QPointF(5.0 * m, 10.5 * m))
+            p.drawLine(QPointF(7.0 * m, 5.5 * m), QPointF(7.0 * m, 10.5 * m))
+            p.drawLine(QPointF(9.0 * m, 5.5 * m), QPointF(9.0 * m, 10.5 * m))
 
         elif name == "mouse":
             p.drawEllipse(QRectF(3.0 * m, 5.0 * m, 10.0 * m, 8.0 * m))
