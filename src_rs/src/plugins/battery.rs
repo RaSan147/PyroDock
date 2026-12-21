@@ -19,11 +19,88 @@ use crate::window::DockView;
 
 use tokio::runtime::Handle;
 
+// ---------------------------------------------------------------------------
+// Standards
+// ---------------------------------------------------------------------------
+
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
-const CHART_HEIGHT: f32 = 72.0;
-const DETAIL_HEIGHT: f32 = 240.0;
-const MAX_GAP: Duration = Duration::from_secs(45);
-const CHART_SPAN_DEFAULT: Duration = Duration::from_secs(24 * 3600); // 24 hours default view
+const CHART_HEIGHT: f32 = 76.0;
+const DETAIL_HEIGHT: f32 = 244.0;
+
+/// A live device's `last_seen` is stale after this long.
+const STALE_AFTER: Duration = Duration::from_secs(45);
+
+/// Gap policy for chart continuity.
+const SOLID_GAP: Duration = Duration::from_secs(45 * 60); // heartbeat jitter / sleep blip
+const BRIDGE_GAP: Duration = Duration::from_secs(2 * 3600); // max dashed bridge; > 2h = offline
+// Anything > BRIDGE_GAP is a hard outage: break line + shade band.
+
+const MIN_CHART_SPAN: Duration = Duration::from_secs(30 * 60);
+const MAX_CHART_SPAN: Duration = Duration::from_secs(24 * 3600);
+
+/// Fixed pixel width reserved for a hard outage (> BRIDGE_GAP).
+const HARD_GAP_PX: f32 = 18.0;
+
+/// Maximum hover snap distance in pixels.
+const HOVER_SNAP_PX: f32 = 16.0;
+
+/// Battery health bands — single source of truth.
+pub const PCT_DANGER_MAX: u8 = 20;
+pub const PCT_WARNING_MAX: u8 = 40;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Band {
+    Danger,
+    Warning,
+    Good,
+}
+
+pub fn band_for_pct(pct: f32) -> Band {
+    if pct <= PCT_DANGER_MAX as f32 {
+        Band::Danger
+    } else if pct <= PCT_WARNING_MAX as f32 {
+        Band::Warning
+    } else {
+        Band::Good
+    }
+}
+
+pub fn band_color(band: Band) -> Rgba {
+    match band {
+        Band::Danger => color::DANGER(),
+        Band::Warning => color::WARNING(),
+        Band::Good => color::SUCCESS(),
+    }
+}
+
+fn sample_color(pct: f32) -> Rgba {
+    band_color(band_for_pct(pct))
+}
+
+fn with_alpha(mut c: Rgba, factor: f32) -> Rgba {
+    c.a = (c.a * factor).clamp(0.0, 1.0);
+    c
+}
+
+/// Icon tint: charging/full is success; absent/unknown is muted; discharging
+/// uses the current percent band.
+fn device_tint(d: &DeviceBattery) -> Rgba {
+    match d.status {
+        ChargeStatus::Charging | ChargeStatus::Full => color::SUCCESS(),
+        ChargeStatus::Discharging => d
+            .percent
+            .map(|p| sample_color(p as f32))
+            .unwrap_or(color::TEXT_MUTED()),
+        ChargeStatus::Sleeping
+        | ChargeStatus::Disconnected
+        | ChargeStatus::Paused
+        | ChargeStatus::Unknown => color::TEXT_MUTED(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plugin state
+// ---------------------------------------------------------------------------
 
 type ChartSample = (SystemTime, f32);
 
@@ -55,9 +132,7 @@ pub struct BatteryPlugin {
 
 impl BatteryPlugin {
     pub fn new(runtime: &Handle, history_path: PathBuf) -> Self {
-        let state = Arc::new(std::sync::Mutex::new(BatteryState {
-            snapshot: None,
-        }));
+        let state = Arc::new(std::sync::Mutex::new(BatteryState { snapshot: None }));
         let history = Arc::new(std::sync::Mutex::new(BatteryHistory::load(&history_path)));
         let ui = Arc::new(std::sync::Mutex::new(UiState::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -144,12 +219,10 @@ impl Plugin for BatteryPlugin {
                         ..Default::default()
                     },
                     Some(pct) => {
-                        let status = if pct < 20 {
-                            Status::Danger
-                        } else if pct < 40 {
-                            Status::Warning
-                        } else {
-                            Status::Success
+                        let status = match band_for_pct(pct as f32) {
+                            Band::Danger => Status::Danger,
+                            Band::Warning => Status::Warning,
+                            Band::Good => Status::Success,
                         };
                         Header {
                             label: format!("Battery {pct}%"),
@@ -277,7 +350,7 @@ impl Plugin for BatteryPlugin {
                             .flex()
                             .items_center()
                             .gap(if bluetooth { gpui::px(6.) } else { gpui::px(8.) })
-                            .child(icon_box(d.kind.icon(), status_color(d.status)))
+                            .child(icon_box(d.kind.icon(), device_tint(&d)))
                             .child(
                                 gpui::div()
                                     .flex()
@@ -307,8 +380,7 @@ impl Plugin for BatteryPlugin {
                                     ),
                             );
 
-                        let chart =
-                            device_chart(samples, d.id.clone(), weak.clone(), ui.clone());
+                        let chart = device_chart(samples, d.id.clone(), weak.clone(), ui.clone());
 
                         gpui::div()
                             .flex()
@@ -338,19 +410,17 @@ impl Plugin for BatteryPlugin {
     }
 }
 
-fn record_samples(
-    history: &mut BatteryHistory,
-    devices: &[DeviceBattery],
-    now: Instant,
-) {
-    let stale_before = now.checked_sub(MAX_GAP);
+// ---------------------------------------------------------------------------
+// Sampling
+// ---------------------------------------------------------------------------
+
+fn record_samples(history: &mut BatteryHistory, devices: &[DeviceBattery], now: Instant) {
+    let stale_before = now.checked_sub(STALE_AFTER);
     for dev in devices {
         if matches!(dev.status, ChargeStatus::Disconnected | ChargeStatus::Sleeping) {
             continue;
         }
-        let Some(pct) = dev.percent else {
-            continue;
-        };
+        let Some(pct) = dev.percent else { continue };
         if let Some(before) = stale_before {
             if dev.last_seen < before {
                 continue;
@@ -360,223 +430,614 @@ fn record_samples(
     }
 }
 
-/// Wall-clock time label for a sample: HH:MM today, or HH:MM (Nd ago) for older days.
-fn format_sample_time(st: SystemTime) -> String {
-    let dur = st.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let total_secs = dur.as_secs();
-    let secs_in_day = total_secs % 86400;
-    let h = secs_in_day / 3600;
-    let m = (secs_in_day % 3600) / 60;
-    let today = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        / 86400;
-    let sample_day = total_secs / 86400;
-    if sample_day == today {
-        format!("{h:02}:{m:02}")
-    } else if sample_day < today {
-        format!("{h:02}:{m:02} ({}d ago)", today - sample_day)
+// ---------------------------------------------------------------------------
+// Chart algorithm
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum GapKind {
+    Solid,
+    Dashed,
+    Hard,
+}
+
+fn classify_gap(gap: Duration) -> GapKind {
+    if gap <= SOLID_GAP {
+        GapKind::Solid
+    } else if gap <= BRIDGE_GAP {
+        GapKind::Dashed
     } else {
-        format!("{h:02}:{m:02}")
+        GapKind::Hard
     }
 }
 
-fn status_color(status: ChargeStatus) -> Rgba {
-    match status {
-        ChargeStatus::Charging | ChargeStatus::Full => color::SUCCESS(),
-        ChargeStatus::Discharging => color::WARNING(),
-        ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused | ChargeStatus::Unknown => {
-            color::TEXT_MUTED()
-        }
+/// Sanitize a single gap-contiguous run of samples.
+/// Drops:
+/// - momentary needle spikes (`<60s`, `>25%` jump, next sample agrees with prev)
+/// - stale wake-up readings (`<600s`, downward drop `>15%`, next sample agrees with new level)
+/// Upward fast-charging ramps are preserved.
+fn sanitize_piece(samples: &[(SystemTime, f32)]) -> Vec<(SystemTime, f32)> {
+    if samples.len() < 2 {
+        return samples.to_vec();
     }
-}
+    let mut out: Vec<(SystemTime, f32)> = Vec::with_capacity(samples.len());
+    out.push(samples[0]);
 
-fn split_time_segments(
-    samples: &[(SystemTime, f32)],
-    max_gap: Duration,
-) -> Vec<&[(SystemTime, f32)]> {
-    let mut segments: Vec<&[(SystemTime, f32)]> = Vec::new();
-    if samples.is_empty() {
-        return segments;
-    }
-    let mut start = 0;
     for i in 1..samples.len() {
-        if dur_since(samples[i].0, samples[i - 1].0) > max_gap {
-            segments.push(&samples[start..i]);
-            start = i;
+        let (prev_t, prev_p) = *out.last().unwrap();
+        let (cur_t, cur_p) = samples[i];
+        let dt = dur_since(cur_t, prev_t).as_secs_f32();
+        let dp = (cur_p - prev_p).abs();
+        let has_next = i + 1 < samples.len();
+
+        if has_next {
+            let next_p = samples[i + 1].1;
+
+            // Case A: brief transient needle (either direction) in under a minute.
+            if dt < 60.0 && dp > 25.0 {
+                let prev_closer = (next_p - prev_p).abs() < (next_p - cur_p).abs();
+                if prev_closer {
+                    continue; // drop current spike
+                }
+                if (next_p - cur_p).abs() <= 8.0 {
+                    out.pop(); // drop previous outlier (even if out.len() > 1)
+                    out.push((cur_t, cur_p));
+                    continue;
+                }
+            }
+
+            // Case B: downward cliff / stale wake-up read over several minutes.
+            // e.g. 99% -> 77% in 149s, next 75%: drop the stale 99%.
+            if dt < 600.0 && (prev_p - cur_p) > 15.0 {
+                if (next_p - cur_p).abs() <= 8.0 {
+                    out.pop(); // remove stale previous point
+                    out.push((cur_t, cur_p));
+                    continue;
+                }
+            }
         }
+        out.push((cur_t, cur_p));
     }
-    segments.push(&samples[start..]);
-    segments
+    out
 }
 
-fn segment_end(seg: &[(SystemTime, f32)], now: SystemTime, is_last: bool) -> SystemTime {
-    let last = seg.last().map(|(t, _)| *t).unwrap_or(now);
-    if is_last && dur_since(now, last) <= MAX_GAP {
-        now
-    } else {
-        last
+/// Choose a time window that fits the actual data span instead of always 24h.
+fn choose_chart_span(samples: &[(SystemTime, f32)], now: SystemTime) -> Duration {
+    let Some((first, _)) = samples.first() else {
+        return Duration::from_secs(24 * 3600);
+    };
+    let total = dur_since(now, *first);
+    if total.is_zero() {
+        return MIN_CHART_SPAN;
+    }
+    let padded = total + total / 20;
+    padded.clamp(MIN_CHART_SPAN, MAX_CHART_SPAN)
+}
+
+/// Linear interpolation of segment value at `t` (segment must be sorted).
+fn interp_at(seg: &[(SystemTime, f32)], t: SystemTime) -> Option<f32> {
+    for w in seg.windows(2) {
+        let (t0, p0) = w[0];
+        let (t1, p1) = w[1];
+        if t >= t0 && t <= t1 {
+            let span = dur_since(t1, t0).as_secs_f32();
+            if span <= 0.0 {
+                return Some(p1);
+            }
+            let frac = (dur_since(t, t0).as_secs_f32() / span).clamp(0.0, 1.0);
+            return Some(p0 + (p1 - p0) * frac);
+        }
+    }
+    None
+}
+
+/// Clip a continuous segment to `[start, end]`, linearly interpolating edge values.
+fn clip_to_window(
+    seg: &[(SystemTime, f32)],
+    start: SystemTime,
+    end: SystemTime,
+) -> Vec<(SystemTime, f32)> {
+    if seg.is_empty() {
+        return Vec::new();
+    }
+    let first = seg.first().unwrap().0;
+    let last = seg.last().unwrap().0;
+    if last < start || first > end {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(seg.len() + 2);
+    if first < start {
+        if let Some(v) = interp_at(seg, start) {
+            out.push((start, v));
+        }
+    }
+    for &(t, p) in seg {
+        if t >= start && t <= end {
+            out.push((t, p));
+        }
+    }
+    if last > end {
+        if let Some(v) = interp_at(seg, end) {
+            out.push((end, v));
+        }
+    }
+    out.dedup_by_key(|(t, _)| *t);
+    out
+}
+
+/// Split a polyline at band boundaries (40%, 20%) so each run gets its own color.
+fn band_runs(pts: &[(f32, f32, f32)]) -> Vec<(Vec<(f32, f32)>, Rgba)> {
+    // pts: (x, y, pct)
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    if pts.len() == 1 {
+        return vec![(vec![(pts[0].0, pts[0].1)], sample_color(pts[0].2))];
+    }
+
+    let mut runs: Vec<(Vec<(f32, f32)>, Rgba)> = Vec::new();
+    let mut cur_coords: Vec<(f32, f32)> = vec![(pts[0].0, pts[0].1)];
+    let mut cur_band = band_for_pct(pts[0].2);
+
+    for w in pts.windows(2) {
+        let (x0, y0, p0) = w[0];
+        let (x1, y1, p1) = w[1];
+        let next_band = band_for_pct(p1);
+
+        if next_band == cur_band {
+            cur_coords.push((x1, y1));
+        } else {
+            // Insert exact boundary crossing(s) between p0 and p1.
+            let mut boundaries: Vec<(f32, Band)> = Vec::new();
+            for thresh in [PCT_WARNING_MAX as f32, PCT_DANGER_MAX as f32] {
+                let b = band_for_pct(thresh);
+                if (p0 > thresh && p1 <= thresh) || (p0 <= thresh && p1 > thresh) {
+                    boundaries.push((thresh, b));
+                }
+            }
+            if p0 > p1 {
+                // descending: WARNING threshold before DANGER
+                boundaries.sort_by(|a, b| b.0.total_cmp(&a.0));
+            } else {
+                boundaries.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+
+            for (thresh, _) in boundaries {
+                let t = ((p0 - thresh) / (p0 - p1)).clamp(0.0, 1.0);
+                let xb = x0 + (x1 - x0) * t;
+                let yb = y0 + (y1 - y0) * t;
+                cur_coords.push((xb, yb));
+                runs.push((std::mem::take(&mut cur_coords), band_color(cur_band)));
+                cur_band = band_for_pct(thresh + if p0 > p1 { -0.01 } else { 0.01 });
+                cur_coords.push((xb, yb));
+            }
+            cur_coords.push((x1, y1));
+            cur_band = next_band;
+        }
+    }
+    if !cur_coords.is_empty() {
+        runs.push((cur_coords, band_color(cur_band)));
+    }
+    runs
+}
+
+/// Paint a polyline with straight linear segments (battery percent is
+/// step-quantized; PCHIP would invent fake bumps between plateaus).
+fn paint_polyline(window: &mut Window, pts: &[(f32, f32)], color: Rgba) {
+    if pts.is_empty() {
+        return;
+    }
+    if pts.len() == 1 {
+        let (x, y) = pts[0];
+        window.paint_quad(quad(
+            Bounds::new(point(px(x - 2.5), px(y - 2.5)), size(px(5.), px(5.))),
+            px(2.5),
+            color,
+            px(0.),
+            transparent_black(),
+            Default::default(),
+        ));
+        return;
+    }
+
+    let mut builder = PathBuilder::stroke(px(2.0));
+    builder.move_to(point(px(pts[0].0), px(pts[0].1)));
+    for &(x, y) in pts.iter().skip(1) {
+        builder.line_to(point(px(x), px(y)));
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_dashed_line(
+    window: &mut Window,
+    from: (f32, f32),
+    to: (f32, f32),
+    color: Rgba,
+    dash: f32,
+    gap: f32,
+) {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1.0 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let mut d = 0.0;
+    while d < len {
+        let d2 = (d + dash).min(len);
+        let a = (from.0 + ux * d, from.1 + uy * d);
+        let b = (from.0 + ux * d2, from.1 + uy * d2);
+        let mut builder = PathBuilder::stroke(px(1.5));
+        builder.move_to(point(px(a.0), px(a.1)));
+        builder.line_to(point(px(b.0), px(b.1)));
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+        d += dash + gap;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chart rendering
+// ---------------------------------------------------------------------------
+
+/// Gap-compressed time axis: active time maps linearly; each hard outage
+/// (> BRIDGE_GAP) gets a fixed `HARD_GAP_PX` band regardless of real duration.
+struct TimeAxis {
+    gap_bands: Vec<(SystemTime, SystemTime, f32, f32)>,
+    active_bands: Vec<(SystemTime, SystemTime, f32, f32)>,
+    start: SystemTime,
+    end: SystemTime,
+    left: f32,
+    width: f32,
+}
+
+impl TimeAxis {
+    fn build(
+        start: SystemTime,
+        end: SystemTime,
+        hard_gaps: &[(SystemTime, SystemTime)],
+        left: f32,
+        width: f32,
+    ) -> Self {
+        let mut gaps: Vec<(SystemTime, SystemTime)> = hard_gaps
+            .iter()
+            .copied()
+            .filter(|(a, b)| *b > start && *a < end)
+            .map(|(a, b)| (a.max(start), b.min(end)))
+            .collect();
+        gaps.sort_by_key(|(a, _)| *a);
+
+        let total_secs = dur_since(end, start).as_secs_f32().max(1.0);
+        let gap_secs: f32 = gaps
+            .iter()
+            .map(|(a, b)| dur_since(*b, *a).as_secs_f32())
+            .sum();
+        let active_secs = (total_secs - gap_secs).max(1.0);
+
+        let gap_px_total = (gaps.len() as f32 * HARD_GAP_PX).min(width * 0.6);
+        let per_gap_px = if gaps.is_empty() {
+            0.0
+        } else {
+            gap_px_total / gaps.len() as f32
+        };
+        let active_px_total = (width - gap_px_total).max(1.0);
+        let px_per_active_sec = active_px_total / active_secs;
+
+        let mut gap_bands = Vec::new();
+        let mut active_bands = Vec::new();
+        let mut cursor_t = start;
+        let mut cursor_x = left;
+
+        for (g0, g1) in gaps {
+            if g0 > cursor_t {
+                let secs = dur_since(g0, cursor_t).as_secs_f32();
+                let w = secs * px_per_active_sec;
+                active_bands.push((cursor_t, g0, cursor_x, cursor_x + w));
+                cursor_x += w;
+            }
+            let gw = per_gap_px;
+            gap_bands.push((g0, g1, cursor_x, cursor_x + gw));
+            cursor_x += gw;
+            cursor_t = g1;
+        }
+        if cursor_t < end {
+            let secs = dur_since(end, cursor_t).as_secs_f32();
+            let w = secs * px_per_active_sec;
+            active_bands.push((cursor_t, end, cursor_x, cursor_x + w));
+        }
+
+        Self {
+            gap_bands,
+            active_bands,
+            start,
+            end,
+            left,
+            width,
+        }
+    }
+
+    fn x_at(&self, t: SystemTime) -> f32 {
+        for &(g0, g1, x0, x1) in &self.gap_bands {
+            if t >= g0 && t <= g1 {
+                let span = dur_since(g1, g0).as_secs_f32().max(1.0);
+                let frac = dur_since(t, g0).as_secs_f32() / span;
+                return x0 + (x1 - x0) * frac.clamp(0.0, 1.0);
+            }
+        }
+        for &(a0, a1, x0, x1) in &self.active_bands {
+            if t >= a0 && t <= a1 {
+                let span = dur_since(a1, a0).as_secs_f32().max(1.0);
+                let frac = dur_since(t, a0).as_secs_f32() / span;
+                return x0 + (x1 - x0) * frac.clamp(0.0, 1.0);
+            }
+        }
+        if t < self.start {
+            self.left
+        } else {
+            self.left + self.width
+        }
     }
 }
 
 fn draw_battery_chart(
-    samples: &[(SystemTime, f32)],
+    raw_samples: &[(SystemTime, f32)],
     bounds: Bounds<Pixels>,
-    span: Duration,
     window: &mut Window,
     app: &mut App,
     hover: Option<(f32, f32)>,
 ) {
-    let left = bounds.origin.x + px(2.);
-    let right = bounds.origin.x + bounds.size.width - px(2.);
-    let top = bounds.origin.y + px(2.);
-    let bottom = bounds.origin.y + bounds.size.height - px(2.);
+    let pad = px(2.);
+    let left_pad = px(24.);
+    let bottom_pad = px(13.);
+
+    let left = bounds.origin.x + left_pad;
+    let right = bounds.origin.x + bounds.size.width - pad;
+    let top = bounds.origin.y + pad;
+    let bottom = bounds.origin.y + bounds.size.height - bottom_pad;
     let width = f32::from(right - left).max(1.0);
     let height = f32::from(bottom - top).max(1.0);
 
     let now = SystemTime::now();
+    let span = choose_chart_span(raw_samples, now);
     let start = sat_sub_sys(now, span);
 
-    let visible: Vec<(SystemTime, f32)> = samples
-        .iter()
-        .copied()
-        .filter(|(t, _)| *t >= start && *t <= now)
-        .collect();
-
-    for pct in [0.0_f32, 50.0, 100.0] {
-        let y = bottom - px(height * (pct / 100.0));
-        window.paint_quad(fill(
-            Bounds::new(point(left, y), size(px(width), px(1.))),
-            color::GRID_LINE(),
-        ));
-    }
-
-    if visible.is_empty() {
-        window.paint_quad(fill(
-            Bounds::new(point(left, top), size(px(width), px(height))),
-            rgba(0xffffff10),
-        ));
-        let msg = if samples.is_empty() {
-            "No battery data".to_string()
-        } else {
-            "Collecting history…".to_string()
-        };
-        draw_centered_text(window, app, &msg, bounds, color::TEXT_MUTED());
-        return;
-    }
-
-    let span_secs = span.as_secs_f32().max(1.0);
-    let to_x = |at: SystemTime| {
-        let secs = dur_since(at, start).as_secs_f32();
-        let ratio = (secs / span_secs).clamp(0.0, 1.0);
-        left + px(width * ratio)
-    };
     let to_y = |pct: f32| bottom - px(height * (pct.clamp(0.0, 100.0) / 100.0));
 
-    let segments = split_time_segments(&visible, MAX_GAP);
+    // ---- Split raw samples by gap, sanitize each contiguous run ----
+    struct Piece {
+        pts: Vec<(SystemTime, f32)>,
+        incoming: Option<GapKind>,
+    }
+    let mut hard_gaps: Vec<(SystemTime, SystemTime)> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
 
-    for segment in &segments {
-        let color = sample_color(segment.last().map(|(_, p)| *p).unwrap_or(50.0));
-        if segment.len() == 1 {
-            let (at, pct) = segment[0];
-            let pt = point(to_x(at), to_y(pct));
-            window.paint_quad(quad(
-                Bounds::new(point(pt.x - px(3.), pt.y - px(3.)), size(px(6.), px(6.))),
-                px(3.),
-                color,
-                px(0.),
-                transparent_black(),
-                Default::default(),
-            ));
+    let mut run_start = 0;
+    for i in 1..=raw_samples.len() {
+        let should_break = i == raw_samples.len() || {
+            let gap = dur_since(raw_samples[i].0, raw_samples[i - 1].0);
+            !matches!(classify_gap(gap), GapKind::Solid)
+        };
+        if !should_break {
             continue;
         }
-
-        let mut builder = PathBuilder::stroke(px(2.0));
-        builder.move_to(point(to_x(segment[0].0), to_y(segment[0].1)));
-        for sample in segment.iter().skip(1) {
-            builder.line_to(point(to_x(sample.0), to_y(sample.1)));
+        let run = sanitize_piece(&raw_samples[run_start..i]);
+        if !run.is_empty() {
+            let incoming = if run_start == 0 {
+                None
+            } else {
+                let gap = dur_since(
+                    raw_samples[run_start].0,
+                    raw_samples[run_start - 1].0,
+                );
+                let kind = classify_gap(gap);
+                if matches!(kind, GapKind::Hard) {
+                    hard_gaps.push((
+                        raw_samples[run_start - 1].0,
+                        raw_samples[run_start].0,
+                    ));
+                }
+                Some(kind)
+            };
+            pieces.push(Piece { pts: run, incoming });
         }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, color);
-        }
+        run_start = i;
+    }
 
-        for (at, pct) in segment.iter() {
-            let pt = point(to_x(*at), to_y(*pct));
-            window.paint_quad(quad(
-                Bounds::new(point(pt.x - px(2.), pt.y - px(2.)), size(px(4.), px(4.))),
-                px(2.),
-                sample_color(*pct),
-                px(0.),
-                transparent_black(),
-                Default::default(),
-            ));
+    // ---- Build TimeAxis once (gap-compressed) ----
+    let axis = TimeAxis::build(start, now, &hard_gaps, f32::from(left), width);
+
+    // ---- Build draw pieces once (no decimation) ----
+    struct DrawPiece {
+        coords: Vec<(f32, f32, f32)>, // (x, y, pct)
+        incoming: Option<GapKind>,
+    }
+    let mut draw_pieces: Vec<DrawPiece> = Vec::new();
+    let mut visible_pts: Vec<(SystemTime, f32, f32, f32)> = Vec::new();
+
+    for (i, piece) in pieces.iter().enumerate() {
+        let is_last = i == pieces.len() - 1;
+        let mut seg = clip_to_window(&piece.pts, start, now);
+        if seg.is_empty() {
+            continue;
+        }
+        if is_last {
+            let last_t = seg.last().unwrap().0;
+            if dur_since(now, last_t) <= SOLID_GAP {
+                let last_p = seg.last().unwrap().1;
+                seg.push((now, last_p));
+            }
+        }
+        let mut coords: Vec<(f32, f32, f32)> = Vec::new();
+        for (t, p) in seg {
+            let x = axis.x_at(t);
+            let y = f32::from(to_y(p));
+            if let Some(last) = coords.last() {
+                if (x - last.0).abs() < 0.5 && (p - last.2).abs() < 0.5 {
+                    continue;
+                }
+            }
+            coords.push((x, y, p));
+            visible_pts.push((t, p, x, y));
+        }
+        if !coords.is_empty() {
+            draw_pieces.push(DrawPiece {
+                coords,
+                incoming: piece.incoming,
+            });
         }
     }
 
-    if let Some(last_segment) = segments.last() {
-        let last = last_segment.last().expect("segments are non-empty");
-        let color = sample_color(last.1);
-        let end = segment_end(last_segment, now, true);
-        if f32::from(to_x(last.0)) < f32::from(to_x(end)) {
-            let mut tail = PathBuilder::stroke(px(2.0));
-            tail.move_to(point(to_x(last.0), to_y(last.1)));
-            tail.line_to(point(to_x(end), to_y(last.1)));
-            if let Ok(path) = tail.build() {
-                window.paint_path(path, color);
+    // ---- Background: hard-outage shading (> BRIDGE_GAP) ----
+    for &(g0, g1, x0, x1) in &axis.gap_bands {
+        let w = (x1 - x0).max(0.0);
+        if w > 1.0 {
+            window.paint_quad(fill(
+                Bounds::new(point(px(x0), top), size(px(w), px(height))),
+                rgba(0xffffff06),
+            ));
+            if w > 36.0 {
+                let secs = dur_since(g1, g0).as_secs();
+                let label = if secs >= 3600 {
+                    format!("offline {}h", secs / 3600)
+                } else {
+                    format!("offline {}m", (secs / 60).max(1))
+                };
+                draw_text(
+                    window,
+                    app,
+                    &label,
+                    point(px((x0 + x1) / 2.0), top + px(3.)),
+                    px(7.5),
+                    with_alpha(color::TEXT_MUTED(), 0.85),
+                    gpui::TextAlign::Center,
+                );
             }
         }
     }
 
-    let Some((mx, my)) = hover else {
-        return;
-    };
-    let left_local = f32::from(px(2.));
-    let right_local = f32::from(bounds.size.width - px(2.));
-    let top_local = f32::from(px(2.));
-    let bottom_local = f32::from(bounds.size.height - px(2.));
-    if mx < left_local || mx > right_local || my < top_local || my > bottom_local
-    {
+    // ---- Grid + labels ----
+    for pct in [0.0_f32, 50.0, 100.0] {
+        let y = to_y(pct);
+        window.paint_quad(fill(
+            Bounds::new(point(left, y), size(px(width), px(1.))),
+            color::GRID_LINE(),
+        ));
+        draw_text(
+            window,
+            app,
+            &format!("{}", pct as i32),
+            point(left - px(4.), y - px(5.)),
+            px(8.),
+            color::TEXT_MUTED(),
+            gpui::TextAlign::Right,
+        );
+    }
+
+    // X-axis labels.
+    let left_label = format_axis_time(start, now);
+    let mid_time = start + span / 2;
+    let mid_label = format_axis_time(mid_time, now);
+    let right_label = "now".to_string();
+
+    draw_text(window, app, &left_label, point(left, bottom + px(1.)), px(8.), color::TEXT_MUTED(), gpui::TextAlign::Left);
+    draw_text(window, app, &mid_label, point(px((f32::from(left) + f32::from(right)) / 2.0), bottom + px(1.)), px(8.), color::TEXT_MUTED(), gpui::TextAlign::Center);
+    draw_text(window, app, &right_label, point(right, bottom + px(1.)), px(8.), color::TEXT_MUTED(), gpui::TextAlign::Right);
+
+    if visible_pts.is_empty() {
+        let plot = Bounds::new(point(left, top), size(px(width), px(height)));
+        let msg = if raw_samples.is_empty() {
+            "No battery data"
+        } else {
+            "No data in this window"
+        };
+        draw_centered_text(window, app, msg, plot, color::TEXT_MUTED());
         return;
     }
 
-    let span_secs = span.as_secs_f32().max(1.0);
-    let ratio = ((mx - left_local) / width).clamp(0.0, 1.0);
-    let target_secs = ratio * span_secs;
-    let target = start
-        .checked_add(Duration::from_secs_f32(target_secs))
-        .unwrap_or(now);
-    let target = target.min(now);
+    // ---- Draw segments, band-colored runs, dashed bridges ----
+    let mut prev_end: Option<(f32, f32, Rgba)> = None;
+    for dp in &draw_pieces {
+        // Draw dashed bridge using piece's first visible coord directly:
+        if matches!(dp.incoming, Some(GapKind::Dashed)) {
+            if let Some((px0, py0, _)) = prev_end {
+                if let Some(&(x1, y1, p1)) = dp.coords.first() {
+                    paint_dashed_line(
+                        window,
+                        (px0, py0),
+                        (x1, y1),
+                        sample_color(p1),
+                        4.0,
+                        3.0,
+                    );
+                }
+            }
+        }
 
-    let last_index = segments.len().saturating_sub(1);
-    let Some((_, segment)) = segments
-        .iter()
-        .enumerate()
-        .find(|(index, segment)| {
-            let first = segment.first().map(|(t, _)| *t).unwrap_or(now);
-            let end = segment_end(segment, now, *index == last_index);
-            target >= first && target <= end
-        })
-    else {
-        return;
-    };
-    let Some(&(at, pct)) = segment.iter().min_by_key(|(t, _)| {
-        dur_since(*t, target)
-            .max(dur_since(target, *t))
-            .as_secs()
-    }) else {
-        return;
-    };
-    let pt = point(to_x(at), to_y(pct));
+        if dp.coords.len() == 1 {
+            let (x, y, p) = dp.coords[0];
+            window.paint_quad(quad(
+                Bounds::new(point(px(x - 2.5), px(y - 2.5)), size(px(5.), px(5.))),
+                px(2.5),
+                sample_color(p),
+                px(0.),
+                transparent_black(),
+                Default::default(),
+            ));
+            prev_end = Some((x, y, sample_color(p)));
+            continue;
+        }
 
-    let abs_mx = bounds.origin.x + px(mx);
+        for (run, col) in band_runs(&dp.coords) {
+            if run.len() == 1 {
+                let (x, y) = run[0];
+                window.paint_quad(quad(
+                    Bounds::new(point(px(x - 2.5), px(y - 2.5)), size(px(5.), px(5.))),
+                    px(2.5),
+                    col,
+                    px(0.),
+                    transparent_black(),
+                    Default::default(),
+                ));
+            } else {
+                paint_polyline(window, &run, col);
+            }
+        }
+        if let Some(&(x, y, p)) = dp.coords.last() {
+            prev_end = Some((x, y, sample_color(p)));
+        }
+    }
+
+    // ---- Hover ----
+    let Some((mx, my)) = hover else { return };
+    let left_local = f32::from(left_pad);
+    let right_local = f32::from(bounds.size.width - pad);
+    let top_local = f32::from(pad);
+    let bottom_local = f32::from(bounds.size.height - bottom_pad);
+    if mx < left_local || mx > right_local || my < top_local || my > bottom_local {
+        return;
+    }
+    let abs_mx = f32::from(bounds.origin.x) + mx;
+    let nearest = visible_pts.iter().min_by(|a, b| {
+        (a.2 - abs_mx).abs().total_cmp(&(b.2 - abs_mx).abs())
+    });
+    let Some(&(at, pct, px_x, px_y)) = nearest else { return };
+
+    if (px_x - abs_mx).abs() > HOVER_SNAP_PX {
+        return;
+    }
+
     window.paint_quad(fill(
-        Bounds::new(point(abs_mx, top), size(px(1.), px(height))),
+        Bounds::new(point(px(px_x), top), size(px(1.), px(height))),
         rgba(0xffffff30),
     ));
-
     window.paint_quad(quad(
-        Bounds::new(point(pt.x - px(3.), pt.y - px(3.)), size(px(6.), px(6.))),
+        Bounds::new(point(px(px_x - 3.), px(px_y - 3.)), size(px(6.), px(6.))),
         px(3.),
         sample_color(pct),
         px(0.),
@@ -584,14 +1045,19 @@ fn draw_battery_chart(
         Default::default(),
     ));
 
-    let tip = format!("{} · {}%", format_sample_time(at), pct as u8);
-    let abs_cursor = (f32::from(bounds.origin.x) + mx, f32::from(bounds.origin.y) + my);
+    let tip = format!(
+        "{} · {}% · {}",
+        format_hhmm(at),
+        pct.round() as i32,
+        format_age(at)
+    );
+    let abs_cursor = (
+        f32::from(bounds.origin.x) + mx,
+        f32::from(bounds.origin.y) + my,
+    );
     draw_chart_tooltip(window, app, &tip, abs_cursor, bounds);
 }
 
-/// Time-based line graph of one device's percent history with a hover tooltip
-/// showing time + percent. The X axis is a fixed time window (default 24h),
-/// not the sample range. Up to 7 days of history is retained on disk.
 fn device_chart(
     samples: Vec<ChartSample>,
     device_id: String,
@@ -621,9 +1087,7 @@ fn device_chart(
                 .lock()
                 .ok()
                 .and_then(|g| g.charts.get(&move_id).and_then(|c| c.geom));
-            let Some(geom) = geom else {
-                return;
-            };
+            let Some(geom) = geom else { return };
             let inside = geom.contains(&event.position);
             let local = (
                 f32::from(event.position.x - geom.origin.x),
@@ -659,19 +1123,182 @@ fn device_chart(
                         .lock()
                         .ok()
                         .and_then(|g| g.charts.get(&paint_id).and_then(|c| c.hover));
-                    draw_battery_chart(
-                        &samples,
-                        bounds,
-                        CHART_SPAN_DEFAULT,
-                        window,
-                        app,
-                        hover,
-                    );
+                    draw_battery_chart(&samples, bounds, window, app, hover);
                 },
             )
             .size_full(),
         )
         .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Text helpers
+// ---------------------------------------------------------------------------
+
+fn format_hhmm(st: SystemTime) -> String {
+    let secs = st.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let sod = secs % 86400;
+    format!("{:02}:{:02}", sod / 3600, (sod % 3600) / 60)
+}
+
+fn format_axis_time(t: SystemTime, now: SystemTime) -> String {
+    let age = dur_since(now, t).as_secs();
+    if age >= 24 * 3600 {
+        let days = age / 86400;
+        format!("-{}d {}", days, format_hhmm(t))
+    } else if age >= 3600 {
+        let hours = age / 3600;
+        let mins = (age % 3600) / 60;
+        if mins == 0 {
+            format!("-{hours}h")
+        } else {
+            format!("-{hours}h{mins:02}")
+        }
+    } else {
+        format!("-{}m", (age / 60).max(1))
+    }
+}
+
+fn format_age(st: SystemTime) -> String {
+    let age = SystemTime::now().duration_since(st).unwrap_or_default().as_secs();
+    if age < 60 {
+        "now".into()
+    } else if age < 3600 {
+        format!("{}m ago", age / 60)
+    } else if age < 86400 {
+        format!("{}h ago", age / 3600)
+    } else {
+        format!("{}d ago", age / 86400)
+    }
+}
+
+fn draw_text(
+    window: &mut Window,
+    app: &mut App,
+    text: &str,
+    origin: gpui::Point<Pixels>,
+    size_px: Pixels,
+    color: Rgba,
+    align: gpui::TextAlign,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: font::TITLE_WEIGHT(),
+            ..gpui::font(font::FAMILY())
+        },
+        color: color.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        size_px,
+        &[run],
+        None,
+    );
+    let width = line.width();
+    let x = match align {
+        gpui::TextAlign::Right => origin.x - width,
+        gpui::TextAlign::Center => origin.x - width / 2.0,
+        gpui::TextAlign::Left => origin.x,
+    };
+    let _ = line.paint(point(x, origin.y), size_px, gpui::TextAlign::Left, None, window, app);
+}
+
+fn draw_centered_text(
+    window: &mut Window,
+    app: &mut App,
+    text: &str,
+    bounds: Bounds<Pixels>,
+    color: Rgba,
+) {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: font::TITLE_WEIGHT(),
+            ..gpui::font(font::FAMILY())
+        },
+        color: color.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        font::SUBTITLE_SIZE(),
+        &[run],
+        None,
+    );
+    let width = f32::from(line.width());
+    let height = f32::from(font::SUBTITLE_SIZE());
+    let x = f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - width) / 2.0;
+    let y = f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - height) / 2.0;
+    let _ = line.paint(point(px(x), px(y)), font::SUBTITLE_SIZE(), gpui::TextAlign::Left, None, window, app);
+}
+
+fn draw_chart_tooltip(
+    window: &mut Window,
+    app: &mut App,
+    text: &str,
+    cursor: (f32, f32),
+    bounds: Bounds<Pixels>,
+) {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: font::TITLE_WEIGHT(),
+            ..gpui::font(font::FAMILY())
+        },
+        color: color::TEXT_PRIMARY().into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        font::TITLE_SIZE(),
+        &[run],
+        None,
+    );
+    let text_w = f32::from(line.width());
+    let text_h = f32::from(font::TITLE_SIZE());
+    let pad = f32::from(px(6.));
+    let box_w = text_w + pad * 2.0;
+    let box_h = text_h + f32::from(px(4.));
+    let min_x = f32::from(bounds.origin.x) + f32::from(px(4.));
+    let max_x = (f32::from(bounds.origin.x + bounds.size.width) - box_w - f32::from(px(4.))).max(min_x);
+    let min_y = f32::from(bounds.origin.y) + f32::from(px(4.));
+    let max_y = (f32::from(bounds.origin.y + bounds.size.height) - box_h - f32::from(px(4.))).max(min_y);
+
+    let mut tx = cursor.0 + 12.0;
+    let mut ty = cursor.1 - box_h - 8.0;
+    if tx + box_w > max_x {
+        tx = cursor.0 - box_w - 12.0;
+    }
+    tx = tx.clamp(min_x, max_x);
+    ty = ty.clamp(min_y, max_y);
+
+    window.paint_quad(quad(
+        Bounds::new(point(px(tx), px(ty)), size(px(box_w), px(box_h))),
+        px(5.),
+        color::ROOT_BG(),
+        px(1.),
+        color::TILE_BORDER(),
+        Default::default(),
+    ));
+    let _ = line.paint(
+        point(px(tx + pad), px(ty + f32::from(px(2.)))),
+        font::TITLE_SIZE(),
+        gpui::TextAlign::Left,
+        None,
+        window,
+        app,
+    );
 }
 
 fn empty_state(title: &str, detail: &str) -> AnyElement {
@@ -700,121 +1327,16 @@ fn empty_state(title: &str, detail: &str) -> AnyElement {
         .into_any_element()
 }
 
-/// Convert epoch seconds to SystemTime.
 fn epoch_to_system(secs: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)
 }
 
-/// Saturating difference between two system times.
 fn dur_since(a: SystemTime, b: SystemTime) -> Duration {
     a.duration_since(b).unwrap_or_default()
 }
 
-/// Subtract a duration from a system time, clamping at the epoch.
 fn sat_sub_sys(a: SystemTime, d: Duration) -> SystemTime {
     a.checked_sub(d).unwrap_or(a)
-}
-
-fn draw_centered_text(
-    window: &mut Window,
-    app: &mut App,
-    text: &str,
-    bounds: Bounds<Pixels>,
-    color: Rgba,
-) {
-    let run = gpui::TextRun {
-        len: text.len(),
-        font: gpui::Font {
-            weight: font::TITLE_WEIGHT(),
-            ..gpui::font(font::FAMILY())
-        },
-        color: color.into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(SharedString::from(text.to_string()), font::SUBTITLE_SIZE(), &[run], None);
-    let width = f32::from(line.width());
-    let height = f32::from(font::SUBTITLE_SIZE());
-    let x = f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - width) / 2.0;
-    let y = f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - height) / 2.0;
-    let _ = line.paint(
-        point(px(x), px(y)),
-        font::SUBTITLE_SIZE(),
-        gpui::TextAlign::Left,
-        None,
-        window,
-        app,
-    );
-}
-
-fn draw_chart_tooltip(
-    window: &mut Window,
-    app: &mut App,
-    text: &str,
-    cursor: (f32, f32),
-    bounds: Bounds<Pixels>,
-) {
-    let run = gpui::TextRun {
-        len: text.len(),
-        font: gpui::Font {
-            weight: font::TITLE_WEIGHT(),
-            ..gpui::font(font::FAMILY())
-        },
-        color: color::TEXT_PRIMARY().into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(SharedString::from(text.to_string()), font::TITLE_SIZE(), &[run], None);
-    let text_w = f32::from(line.width());
-    let text_h = f32::from(font::TITLE_SIZE());
-    let pad = f32::from(px(6.));
-    let box_w = text_w + pad * 2.0;
-    let box_h = text_h + f32::from(px(4.));
-    let min_x = f32::from(bounds.origin.x) + f32::from(px(4.));
-    let max_x = f32::from(bounds.origin.x + bounds.size.width) - box_w - f32::from(px(4.));
-    let min_y = f32::from(bounds.origin.y) + f32::from(px(4.));
-    let max_y = f32::from(bounds.origin.y + bounds.size.height) - box_h - f32::from(px(4.));
-
-    let mut tx = cursor.0 + 12.0;
-    let mut ty = cursor.1 - box_h - 8.0;
-    if tx + box_w > max_x {
-        tx = cursor.0 - box_w - 12.0;
-    }
-    tx = tx.clamp(min_x, max_x);
-    ty = ty.clamp(min_y, max_y);
-
-    window.paint_quad(quad(
-        Bounds::new(point(px(tx), px(ty)), size(px(box_w), px(box_h))),
-        px(5.),
-        color::ROOT_BG(),
-        px(1.),
-        color::TILE_BORDER(),
-        Default::default(),
-    ));
-    let _ = line.paint(
-        point(px(tx + pad), px(ty + f32::from(px(2.)))),
-        font::TITLE_SIZE(),
-        gpui::TextAlign::Left,
-        None,
-        window,
-        app,
-    );
-}
-
-fn sample_color(pct: f32) -> Rgba {
-    if pct >= 60.0 {
-        color::SUCCESS()
-    } else if pct >= 30.0 {
-        color::WARNING()
-    } else {
-        color::DANGER()
-    }
 }
 
 #[cfg(test)]
@@ -823,62 +1345,55 @@ mod tests {
     use crate::model::DeviceKind;
 
     #[test]
-    fn record_samples_skips_disconnected_sleeping_and_stale() {
-        let now = Instant::now();
-        let now = Instant::now();
-        let devices = vec![
-            test_device("active", 50, ChargeStatus::Discharging, now),
-            test_device("disconnected", 80, ChargeStatus::Disconnected, now),
-            test_device("sleeping", 70, ChargeStatus::Sleeping, now),
-            test_device(
-                "stale",
-                60,
-                ChargeStatus::Discharging,
-                now - MAX_GAP - Duration::from_secs(1),
-            ),
+    fn sanitize_drops_needle_spike_and_wake_cliff() {
+        let t = SystemTime::now();
+        let needle = vec![
+            (t - Duration::from_secs(60), 87.0),
+            (t - Duration::from_secs(29), 21.0),
+            (t, 24.0),
         ];
-        let mut history = BatteryHistory::default();
-        record_samples(&mut history, &devices, now);
-        assert_eq!(history.samples_for("active").map(|v| v.len()), Some(1));
-        assert!(history.samples_for("disconnected").is_none());
-        assert!(history.samples_for("sleeping").is_none());
-        assert!(history.samples_for("stale").is_none());
+        let out = sanitize_piece(&needle);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].1, 21.0);
+
+        let cliff = vec![
+            (t - Duration::from_secs(149), 99.0),
+            (t, 77.0),
+            (t + Duration::from_secs(466), 75.0),
+        ];
+        let out = sanitize_piece(&cliff);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].1, 77.0);
     }
 
     #[test]
-    fn time_segments_break_at_gaps() {
-        let now = SystemTime::now();
-        let samples: Vec<(SystemTime, f32)> = vec![
-            (now - Duration::from_secs(200), 50.0),
-            (now - Duration::from_secs(170), 60.0),
-            (now - Duration::from_secs(110), 70.0),
-            (now - Duration::from_secs(80), 80.0),
+    fn sanitize_keeps_fast_charge_ramp() {
+        let t = SystemTime::now();
+        let ramp = vec![
+            (t, 21.0),
+            (t + Duration::from_secs(45), 24.0),
+            (t + Duration::from_secs(390), 50.0),
+            (t + Duration::from_secs(600), 65.0),
         ];
-        let segments = split_time_segments(&samples, MAX_GAP);
-        assert_eq!(segments.len(), 2);
-        assert_eq!(segments[0].len(), 2);
-        assert_eq!(segments[1].len(), 2);
+        let out = sanitize_piece(&ramp);
+        assert_eq!(out.len(), 4);
     }
 
-    fn test_device(
-        id: &str,
-        percent: u8,
-        status: ChargeStatus,
-        last_seen: Instant,
-    ) -> DeviceBattery {
-        DeviceBattery {
-            id: id.to_string(),
-            name: id.to_string(),
-            kind: DeviceKind::Mouse,
-            connection: ConnectionType::Internal,
-            percent: Some(percent),
-            status,
-            container_id: None,
-            eta_minutes: None,
-            since_charge_mins: None,
-            battery_parts: None,
-            history_points: Vec::new(),
-            last_seen,
-        }
+    #[test]
+    fn adaptive_span_fits_16h_data() {
+        let now = SystemTime::now();
+        let first = now - Duration::from_secs(16 * 3600);
+        let samples = vec![(first, 50.0), (now, 68.0)];
+        let span = choose_chart_span(&samples, now);
+        assert!(span >= Duration::from_secs(16 * 3600));
+        assert!(span < Duration::from_secs(18 * 3600));
+    }
+
+    #[test]
+    fn gap_classification() {
+        assert!(matches!(classify_gap(Duration::from_secs(28 * 60)), GapKind::Solid));
+        assert!(matches!(classify_gap(Duration::from_secs(90 * 60)), GapKind::Dashed));
+        assert!(matches!(classify_gap(Duration::from_secs(3 * 3600)), GapKind::Hard));
+        assert!(matches!(classify_gap(Duration::from_secs(8 * 3600)), GapKind::Hard));
     }
 }

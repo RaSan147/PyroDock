@@ -8,6 +8,11 @@ const BASELINE_DRAIN: f64 = 8.0; // percent per hour
 const MAX_AGE_SECS: i64 = 7 * 86400; // 7 days retention
 const SPARKLEN: usize = 12;
 
+/// While a device is reporting a stable percent, a sample is still recorded at
+/// least this often. Exported so the chart can derive its outage-gap threshold
+/// from the same value the persistence layer uses.
+pub const SAMPLE_HEARTBEAT_SECS: i64 = 900;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct HistoryEntry {
     samples: Vec<(i64, u8)>,
@@ -49,7 +54,7 @@ impl HistoryEntry {
         // Push sample if meaningful
         let should_push = self.samples.is_empty()
             || self.samples.last().map_or(true, |(_, p)| *p != percent)
-            || now - self.samples.last().unwrap().0 >= 900;
+            || now - self.samples.last().unwrap().0 >= SAMPLE_HEARTBEAT_SECS;
         if should_push {
             self.samples.push((now, percent));
         }
@@ -180,7 +185,7 @@ impl BatteryHistory {
         entry.samples.retain(|(t, _)| *t >= cutoff);
         let should_push = entry.samples.is_empty()
             || entry.samples.last().map_or(true, |(_, p)| *p != percent)
-            || now - entry.samples.last().unwrap().0 >= 900;
+            || now - entry.samples.last().unwrap().0 >= SAMPLE_HEARTBEAT_SECS;
         if should_push {
             entry.samples.push((now, percent));
         }
