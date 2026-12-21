@@ -21,8 +21,8 @@ mod platform {
     use super::*;
     use raw_window_handle::RawWindowHandle;
     use std::mem::size_of;
-    use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Sender};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
@@ -30,13 +30,13 @@ mod platform {
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateRectRgn, DeleteObject, HGDIOBJ, HRGN, InvalidateRect, ScreenToClient,
-        SetWindowRgn, UpdateWindow,
+        ClientToScreen, CreateRoundRectRgn, DeleteObject, HGDIOBJ, InvalidateRect, SetWindowRgn,
+        UpdateWindow,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTBOTTOM,
-        HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTTOP, HTTOPRIGHT, HTTRANSPARENT, SW_HIDE,
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTBOTTOMRIGHT,
+        HTCLIENT, HTLEFT, SW_HIDE,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCHITTEST, WS_CAPTION,
         WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
@@ -52,21 +52,12 @@ mod platform {
     }
 
     static PENDING_RECT: OnceLock<Sender<RectCommand>> = OnceLock::new();
-    static RESIZE_ENABLED: AtomicBool = AtomicBool::new(false);
-    static EXPANDED_UPWARD: AtomicBool = AtomicBool::new(false);
     static NATIVE_RESIZING: AtomicBool = AtomicBool::new(false);
-    /// Visible layer height in physical pixels; everything outside it in the
-    /// envelope is transparent and must pass clicks through to the desktop.
-    static VISIBLE_HEIGHT: AtomicI32 = AtomicI32::new(0);
 
     fn client_rect(hwnd: HWND) -> Option<RECT> {
         let mut rect = RECT::default();
         unsafe { GetClientRect(hwnd, &mut rect) }.ok()?;
         Some(rect)
-    }
-
-    fn screen_to_client(hwnd: HWND, point: &mut POINT) -> bool {
-        unsafe { ScreenToClient(hwnd, point) }.as_bool()
     }
 
     fn default_subclass_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -113,54 +104,40 @@ mod platform {
         }
     }
 
-    fn create_visible_region(left: i32, top: i32, right: i32, bottom: i32) -> HRGN {
-        unsafe { CreateRectRgn(left, top, right, bottom) }
-    }
-
-    fn apply_window_region(hwnd: HWND, region: HRGN) {
-        unsafe {
-            if SetWindowRgn(hwnd, Some(region), true) == 0 {
-                let error = std::io::Error::last_os_error();
-                if !DeleteObject(HGDIOBJ(region.0)).as_bool() {
-                    tracing::warn!(
-                        "could not release rejected dock window region: {}",
-                        std::io::Error::last_os_error()
-                    );
-                }
-                tracing::warn!("could not set rounded dock window region: {error}");
+    /// Clip the fixed window to the visible dock: a rounded rect pinned to the left
+    /// edge and to the top (or the bottom, when expanded upward). Nothing outside it
+    /// is composited and clicks pass through.
+    ///
+    /// Returns the work to run off the render pass, or `None` when unchanged.
+    pub fn region_update(
+        window: &Window,
+        width: i32,
+        height: i32,
+        upward: bool,
+        radius: i32,
+    ) -> Option<impl FnOnce() + 'static> {
+        static LAST: Mutex<Option<(isize, [i32; 5])>> = Mutex::new(None);
+        let raw = hwnd_of(window)?;
+        let client = client_rect(HWND(raw as *mut core::ffi::c_void))?;
+        let width = width.clamp(1, client.right.max(1));
+        let height = height.clamp(1, client.bottom.max(1));
+        let top = if upward { client.bottom - height } else { 0 };
+        let diameter = radius.clamp(0, width.min(height) / 2) * 2;
+        let key = (raw, [width, top, height, diameter, client.bottom]);
+        let mut last = LAST.lock().ok()?;
+        if *last == Some(key) {
+            return None;
+        }
+        *last = Some(key);
+        Some(move || unsafe {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            let region = CreateRoundRectRgn(0, top, width, top + height, diameter, diameter);
+            // No GDI redraw: GPUI presents through DirectComposition.
+            if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), false) == 0 {
+                tracing::warn!("could not set rounded dock window region");
+                let _ = DeleteObject(HGDIOBJ(region.0));
             }
-        }
-    }
-
-    pub fn set_resize_state(expanded: bool, upward: bool) {
-        RESIZE_ENABLED.store(expanded, Ordering::Relaxed);
-        EXPANDED_UPWARD.store(upward, Ordering::Relaxed);
-    }
-
-    pub fn set_visible_height(height_px: i32, upward: bool) {
-        VISIBLE_HEIGHT.store(height_px.max(1), Ordering::Relaxed);
-        EXPANDED_UPWARD.store(upward, Ordering::Relaxed);
-    }
-
-    /// Clip the fixed window to the currently visible dock strip. Using a window
-    /// region instead of transparent pixels means the hidden part of the envelope is
-    /// not composited at all (no backdrop/shadow ghost, and clicks pass through it).
-    pub fn set_visible_region(window: &Window, height_px: i32, upward: bool) {
-        let Some(hwnd) = hwnd_of(window) else { return };
-        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-        let Some(rect) = client_rect(hwnd) else {
-            return;
-        };
-        let height = height_px.clamp(1, rect.bottom.max(1));
-        let (top, bottom) = if upward {
-            (rect.bottom - height, rect.bottom)
-        } else {
-            (0, height)
-        };
-        let region = create_visible_region(0, top, rect.right.max(1), bottom);
-        if !region.is_invalid() {
-            apply_window_region(hwnd, region);
-        }
+        })
     }
 
     pub fn is_native_resizing() -> bool {
@@ -184,46 +161,10 @@ mod platform {
             return default_subclass_proc(hwnd, message, wparam, lparam);
         }
         if message == WM_NCHITTEST {
-            let mut point = POINT {
-                x: (lparam.0 & 0xffff) as i16 as i32,
-                y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
-            };
-            let _ = screen_to_client(hwnd, &mut point);
-            let (client_ok, rect) = match client_rect(hwnd) {
-                Some(rect) => (true, rect),
-                None => (false, RECT::default()),
-            };
-            let upward = EXPANDED_UPWARD.load(Ordering::Relaxed);
-            let (visible_top, visible_bottom) = if client_ok {
-                let visible = VISIBLE_HEIGHT
-                    .load(Ordering::Relaxed)
-                    .clamp(1, rect.bottom.max(1));
-                if upward {
-                    (rect.bottom - visible, rect.bottom)
-                } else {
-                    (0, visible)
-                }
-            } else {
-                (0, i32::MAX)
-            };
-            if point.y < visible_top || point.y >= visible_bottom {
-                return LRESULT(HTTRANSPARENT as isize);
-            }
+            // The native window never resizes; the grip resizes the dock inside it.
             let result = default_subclass_proc(hwnd, message, wparam, lparam);
-            let code = result.0 as u32;
-            if !RESIZE_ENABLED.load(Ordering::Relaxed) {
-                if (HTLEFT..=HTBOTTOMRIGHT).contains(&code) || code == HTBOTTOM || code == HTTOP {
-                    return LRESULT(HTCLIENT as isize);
-                }
-                return result;
-            }
-            if client_ok && point.x >= rect.right - 34 {
-                if upward && point.y <= visible_top + 34 {
-                    return LRESULT(HTTOPRIGHT as isize);
-                }
-                if !upward && point.y >= visible_bottom - 34 {
-                    return LRESULT(HTBOTTOMRIGHT as isize);
-                }
+            if (HTLEFT..=HTBOTTOMRIGHT).contains(&(result.0 as u32)) {
+                return LRESULT(HTCLIENT as isize);
             }
             return result;
         }
@@ -434,89 +375,23 @@ mod platform {
         }
     }
 
-    /// Apply Windows backdrop material (Mica, Acrylic, HyperGlass, Solid, None).
-    /// Memoized per `(hwnd, backdrop, dark, opacity_byte)` so calling it every
-    /// render frame is a no-op when unchanged.
-    /// Apply Windows backdrop material (Mica, Acrylic, HyperGlass, Solid, None).
-    /// ``enabled`` is true when the dock is expanded (content showing); when false
-    /// (collapsed) DWM backdrop is disabled so the full-envelope DWM material does
-    /// not paint a ghost rectangle above the region-clipped collapsed strip.
-    /// Memoized per ``(hwnd, backdrop, dark, opacity_byte, enabled)``.
-    pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64, enabled: bool) {
-        use std::sync::{Mutex, OnceLock};
-        static LAST: OnceLock<Mutex<Option<(isize, String, bool, u8, bool)>>> = OnceLock::new();
-        let Some(hwnd_raw) = hwnd_of(window) else { return };
-        let alpha_byte = (opacity.clamp(0.15, 1.0) * 255.0).round() as u8;
-        let key = (hwnd_raw, backdrop.to_ascii_lowercase(), dark, alpha_byte, enabled);
-        let cache = LAST.get_or_init(|| Mutex::new(None));
-        if let Ok(mut guard) = cache.lock() {
-            if guard.as_ref() == Some(&key) {
-                return;
-            }
-            *guard = Some(key.clone());
-        }
-
-        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
-        let dark_val: i32 = if dark { 1 } else { 0 };
-        let _ = set_dwm_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_val);
-
-        let dwm_backdrop_attr =
-            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38);
-        let mica_effect_attr =
-            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(20);
-
-        if !enabled {
-            // Collapsed: disable DWM backdrop & accent so the region-clipped strip
-            // doesn't show a full-envelope DWM ghost above the dock.
-            let sbt_none: i32 = 1;
-            let mica_off: i32 = 0;
-            let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
-            let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
-            disable_accent(hwnd);
+    /// DWM materials fill the whole window rectangle and ignore the rounded shape,
+    /// so they stay off; `crate::glass` draws the backdrop inside the shape instead.
+    /// Memoized so calling it every render frame is a no-op when unchanged.
+    pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool) {
+        static LAST: Mutex<Option<(isize, String, bool)>> = Mutex::new(None);
+        let Some(raw) = hwnd_of(window) else { return };
+        let key = (raw, backdrop.to_ascii_lowercase(), dark);
+        let Ok(mut last) = LAST.lock() else { return };
+        if last.as_ref() == Some(&key) {
             return;
         }
-
-        match backdrop.to_ascii_lowercase().as_str() {
-            "none" => {
-                let sbt_none: i32 = 1;
-                let mica_off: i32 = 0;
-                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
-                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
-                disable_accent(hwnd);
-            }
-            "solid" => {
-                let sbt_none: i32 = 1;
-                let mica_off: i32 = 0;
-                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
-                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
-                disable_accent(hwnd);
-            }
-            "mica" => {
-                // DWM mica provides real glass blur behind the transparent GPUI root.
-                // Only active when expanded, so no ghost above the collapsed strip.
-                let sbt_mica: i32 = 2;
-                let mica_on: i32 = 1;
-                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_mica);
-                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_on);
-            }
-            "acrylic" | "hyperglass" => {
-                // Acrylic blur-behind via accent policy, tint derived from root BG + opacity.
-                // rf_glass (crate::glass) also draws frost/tint/refraction inside the shape.
-                let sbt_auto: i32 = 1;
-                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_auto);
-                let (r, g, b) = if dark { (0x0e, 0x10, 0x15) } else { (0xee, 0xf1, 0xf6) };
-                let a = (opacity.clamp(0.18, 1.0) * 0.65 * 255.0).round() as u8;
-                let gradient = ((a as u32) << 24) | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
-                apply_accent_policy(hwnd, 4, 2, gradient);
-            }
-            _ => {
-                let sbt_none: i32 = 1;
-                let mica_off: i32 = 0;
-                let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
-                let _ = set_dwm_attribute(hwnd, mica_effect_attr, &mica_off);
-                disable_accent(hwnd);
-            }
-        }
+        *last = Some(key);
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        let _ = set_dwm_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &i32::from(dark));
+        let backdrop_type = windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38);
+        let _ = set_dwm_attribute(hwnd, backdrop_type, &1i32);
+        disable_accent(hwnd);
     }
 
     fn apply_accent_policy(hwnd: HWND, state: i32, flags: i32, gradient_color: u32) {
@@ -623,28 +498,26 @@ pub fn clear_accent(window: &Window) {
 pub fn clear_accent(_window: &Window) {}
 
 #[cfg(windows)]
-pub fn set_resize_state(expanded: bool, upward: bool) {
-    platform::set_resize_state(expanded, upward);
-}
-
-#[cfg(windows)]
-pub fn set_visible_height(height_px: i32, upward: bool) {
-    platform::set_visible_height(height_px, upward);
-}
-
-#[cfg(not(windows))]
-pub fn set_resize_state(_expanded: bool, _upward: bool) {}
-
-#[cfg(not(windows))]
-pub fn set_visible_height(_height_px: i32, _upward: bool) {}
-
-#[cfg(windows)]
-pub fn set_visible_region(window: &Window, height_px: i32, upward: bool) {
-    platform::set_visible_region(window, height_px, upward);
+pub fn region_update(
+    window: &Window,
+    width: i32,
+    height: i32,
+    upward: bool,
+    radius: i32,
+) -> Option<impl FnOnce() + 'static> {
+    platform::region_update(window, width, height, upward, radius)
 }
 
 #[cfg(not(windows))]
-pub fn set_visible_region(_window: &Window, _height_px: i32, _upward: bool) {}
+pub fn region_update(
+    _window: &Window,
+    _width: i32,
+    _height: i32,
+    _upward: bool,
+    _radius: i32,
+) -> Option<fn()> {
+    None
+}
 
 #[cfg(windows)]
 pub fn is_native_resizing() -> bool {
@@ -693,9 +566,9 @@ pub fn hide_window(window: &Window) {
 pub fn hide_window(_window: &Window) {}
 
 #[cfg(windows)]
-pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64, enabled: bool) {
-    platform::set_backdrop(window, backdrop, dark, opacity, enabled);
+pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool) {
+    platform::set_backdrop(window, backdrop, dark);
 }
 
 #[cfg(not(windows))]
-pub fn set_backdrop(_window: &Window, _backdrop: &str, _dark: bool, _opacity: f64, _enabled: bool) {}
+pub fn set_backdrop(_window: &Window, _backdrop: &str, _dark: bool) {}

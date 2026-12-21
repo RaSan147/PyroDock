@@ -74,6 +74,13 @@ mod imp {
         );
     }
 
+    /// False when the engine is detached or gave up; the dock then needs its own fill.
+    pub fn is_on() -> bool {
+        state_lock().lock().is_ok_and(|st| {
+            st.hwnd != 0 && !matches!(rf_glass::state(st.hwnd), GlassState::Failed(_))
+        })
+    }
+
     pub fn update(hwnd: isize, backdrop: GlassBackdrop, dark: bool, rect: [f32; 4], radius: f32) {
         let Ok(mut st) = state_lock().lock() else {
             return;
@@ -126,6 +133,16 @@ mod imp {
             rf_glass::set_options(hwnd, opts);
         }
     }
+}
+
+#[cfg(windows)]
+pub fn is_on() -> bool {
+    imp::is_on()
+}
+
+#[cfg(not(windows))]
+pub fn is_on() -> bool {
+    false
 }
 
 #[cfg(windows)]

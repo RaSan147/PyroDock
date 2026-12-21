@@ -72,6 +72,11 @@ windows-sys = { version = "0.59", features = [
 nvml-wrapper = "0.13"
 ddc-hi = "0.4.1"
 
+# GPUI composes with topmost = true so rf-glass can put its layer behind the scene.
+# Only change from the published 0.3.0: CreateTargetForHwnd(hwnd, true).
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"
