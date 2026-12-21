@@ -11,7 +11,7 @@ from typing import Literal
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSlider, QVBoxLayout, QWidget
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...ui.widgets import NoWheelComboBox, NoWheelSlider, Tile
 from .control import (
     BRIGHTNESS_STEP_POINTS,
@@ -60,6 +60,9 @@ class DisplayPlugin(Plugin):
         super().__init__(ctx)
         self._actions: queue.Queue[DisplayRequest | None] = queue.Queue()
         self._scale_ratios: dict[int, Fraction] = {}
+        self._brightness_step = int(
+            ctx.config.get("brightness_step", default=BRIGHTNESS_STEP_POINTS)
+        )
         self._worker = threading.Thread(
             target=self._run_actions, daemon=True, name="display-control"
         )
@@ -124,7 +127,7 @@ class DisplayPlugin(Plugin):
         tile = Tile(self.icon)
         tile.title("Display control")
         tile.subtitle(
-            f"Ctrl+Alt+F9/F10: brightness ±{BRIGHTNESS_STEP_POINTS} points; "
+            f"Ctrl+Alt+F9/F10: brightness ±{self._brightness_step} points; "
             "contrast follows its ratio"
             if self._hotkeys_available
             else "Hotkeys unavailable · install pynput"
@@ -187,6 +190,33 @@ class DisplayPlugin(Plugin):
         self.ctx.window.removeEventFilter(self)
         self._pressed_vks.clear()
         self._actions.put(None)
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "brightness_step",
+                "Brightness step",
+                "int",
+                "Points to adjust brightness/contrast per hotkey press.",
+                minimum=1,
+                maximum=20,
+                step=1,
+                default=BRIGHTNESS_STEP_POINTS,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        step = int(values.get("brightness_step", self._brightness_step))
+        if step != self._brightness_step:
+            self._brightness_step = step
+            if self._tile is not None:
+                self._tile.subtitle(
+                    f"Ctrl+Alt+F9/F10: brightness ±{self._brightness_step} points; "
+                    "contrast follows its ratio"
+                    if self._hotkeys_available
+                    else "Hotkeys unavailable · install pynput"
+                )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if (

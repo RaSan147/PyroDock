@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from ...battray.hid import WindowsHidTransport
 from ...battray.poller import DevicePoller
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...core.sampler import PeriodicSampler
 from ...ui.icons import get_icon
 from ...ui.theme import Colors
@@ -207,6 +207,34 @@ class DevicesPlugin(Plugin):
     def dispose(self) -> None:
         self._sampler.stop()
         self._poller.flush_history()
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "interval_seconds",
+                "Poll interval",
+                "int",
+                "How often device battery levels are polled.",
+                minimum=5,
+                maximum=300,
+                step=5,
+                default=15,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        interval = float(values.get("interval_seconds", self._sampler._interval))
+        if interval != self._sampler._interval:
+            self._sampler.stop()
+            self._sampler = PeriodicSampler(
+                self._sample,
+                interval,
+                "devices-poll",
+                self,
+            )
+            self._sampler.sample_ready.connect(self._apply_sample)
+            self._sampler.start()
 
     def _refresh(self) -> None:
         self._sampler.request()

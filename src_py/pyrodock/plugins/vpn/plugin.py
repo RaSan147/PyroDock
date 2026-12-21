@@ -8,7 +8,7 @@ from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...ui.widgets import CopyableLabel, NoWheelComboBox, SearchableComboBox, Tile
 from .controller import NORD_COUNTRIES, VpnController, find_nordvpn
 
@@ -34,8 +34,12 @@ class VpnPlugin(Plugin):
         self._active_ovpn_profile = ""
         self._public_ip = ""
         self._ip_error = ""
-        self._ip_hidden = False
-        self._footer_ip_hidden = False
+        self._ip_hidden = bool(
+            ctx.config.get("hide_ip_by_default", default=False)
+        )
+        self._footer_ip_hidden = bool(
+            ctx.config.get("show_ip_in_footer", default=True)
+        ) is False
         self._ip_refreshing = False
         self._ip_label: CopyableLabel | None = None
         self._status_ready.connect(self._apply_status)
@@ -46,9 +50,12 @@ class VpnPlugin(Plugin):
         self._polling = False
         self._notice = ""
 
+        self._poll_interval = int(
+            ctx.config.get("poll_interval_seconds", default=3)
+        )
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
-        self._timer.start(3000)
+        self._timer.start(self._poll_interval * 1000)
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
         self._notice_timer.timeout.connect(self._clear_notice)
@@ -245,6 +252,47 @@ class VpnPlugin(Plugin):
         self._timer.stop()
         self._notice_timer.stop()
         self._ip_timer.stop()
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "poll_interval_seconds",
+                "Poll interval",
+                "int",
+                "How often VPN status is polled.",
+                minimum=1,
+                maximum=60,
+                step=1,
+                default=3,
+            ),
+            SettingField(
+                "hide_ip_by_default",
+                "Hide IP by default",
+                "toggle",
+                "Start with the public IP address masked.",
+                default=False,
+            ),
+            SettingField(
+                "show_ip_in_footer",
+                "Show IP in footer",
+                "toggle",
+                "Display the public IP in the dock header pill.",
+                default=True,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        interval = int(values.get("poll_interval_seconds", self._poll_interval))
+        if interval != self._poll_interval:
+            self._poll_interval = interval
+            self._timer.stop()
+            self._timer.start(interval * 1000)
+        self._ip_hidden = bool(values.get("hide_ip_by_default", self._ip_hidden))
+        self._footer_ip_hidden = not bool(
+            values.get("show_ip_in_footer", not self._footer_ip_hidden)
+        )
+        self.header_changed.emit()
 
     def _poll(self) -> None:
         if self._polling:

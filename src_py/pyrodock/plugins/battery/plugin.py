@@ -5,7 +5,7 @@ from collections import deque
 
 import psutil
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...core.sampler import PeriodicSampler
 from ...ui.chart import HistoryChart
 from ...ui.theme import Colors
@@ -13,6 +13,7 @@ from ...ui.widgets import Tile
 
 _SAMPLE_INTERVAL = 60.0
 _HISTORY_LEN = 120
+_LOW_BATTERY_THRESHOLD = 15
 
 
 def _format_remaining(seconds: float | None) -> str:
@@ -37,9 +38,15 @@ class BatteryPlugin(Plugin):
         self._history: deque[tuple[float, float]] = deque(maxlen=_HISTORY_LEN)
         self._chart: HistoryChart | None = None
         self._tile: Tile | None = None
+        self._interval = float(
+            ctx.config.get("sample_interval_seconds", default=_SAMPLE_INTERVAL)
+        )
+        self._low_threshold = int(
+            ctx.config.get("low_battery_threshold", default=_LOW_BATTERY_THRESHOLD)
+        )
         self._sampler = PeriodicSampler(
             self._sample,
-            _SAMPLE_INTERVAL,
+            self._interval,
             "battery-poll",
             self,
         )
@@ -139,7 +146,57 @@ class BatteryPlugin(Plugin):
         self._tile.subtitle(subtitle)
         color = (
             "danger"
-            if percent <= 15 and not plugged
+            if percent <= self._low_threshold and not plugged
             else "warning" if percent <= 30 and not plugged else "success"
         )
         self._tile.set_status(color)
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "sample_interval_seconds",
+                "Sample interval",
+                "float",
+                "How often battery status is sampled.",
+                minimum=5.0,
+                maximum=300.0,
+                step=5.0,
+                default=_SAMPLE_INTERVAL,
+            ),
+            SettingField(
+                "low_battery_threshold",
+                "Low battery threshold",
+                "int",
+                "Percent at which the battery pill shows a warning.",
+                minimum=5,
+                maximum=50,
+                step=1,
+                default=_LOW_BATTERY_THRESHOLD,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        interval = float(
+            values.get("sample_interval_seconds", self._interval)
+        )
+        if interval != self._interval:
+            self._set_interval(interval)
+        threshold = int(
+            values.get("low_battery_threshold", self._low_threshold)
+        )
+        if threshold != self._low_threshold:
+            self._low_threshold = threshold
+            self.header_changed.emit()
+
+    def _set_interval(self, interval: float) -> None:
+        self._interval = interval
+        self._sampler.stop()
+        self._sampler = PeriodicSampler(
+            self._sample,
+            interval,
+            "battery-poll",
+            self,
+        )
+        self._sampler.sample_ready.connect(self._apply_sample)
+        self._sampler.start()
