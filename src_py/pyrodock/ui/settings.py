@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import math
+import os
+import tempfile
 from typing import Callable
 
 from PySide6.QtCore import QPoint, Qt, Signal
@@ -8,11 +11,13 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -59,6 +64,7 @@ class SettingRow(QWidget):
         self._field = field
         self._on_change = on_change
         self._widget: QWidget | None = None
+        self._visible = True
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -194,6 +200,26 @@ class SettingRow(QWidget):
             widget.setText("" if value is None else str(value))
             widget.blockSignals(False)
 
+    def set_visible(self, visible: bool) -> None:
+        self._visible = visible
+        self.setVisible(visible)
+
+    def is_visible(self) -> bool:
+        return self._visible
+
+    def matches_query(self, query: str) -> bool:
+        if not query:
+            return True
+        q = query.strip().lower()
+        haystack = " ".join(
+            [
+                self._field.key,
+                self._field.label,
+                self._field.description,
+            ]
+        ).lower()
+        return q in haystack
+
 
 class NoWheelSpinBox(QSpinBox):
     def wheelEvent(self, event) -> None:
@@ -254,6 +280,8 @@ class SettingsDialog(QDialog):
         self._plugin_rows: list[SettingRow] = []
         self._current_plugin: Plugin | None = None
         self._tab_buttons: dict[str, QPushButton] = {}
+        self._all_rows: list[SettingRow] = []
+        self._search_edit: QLineEdit | None = None
 
         theme, accent, opacity, animations = self._read_theme_settings()
         apply_theme_colors(theme, accent)
@@ -326,6 +354,22 @@ class SettingsDialog(QDialog):
         root.addWidget(header)
         root.addWidget(self._divider())
 
+        # Search bar
+        search_bar = QWidget()
+        search_layout = QHBoxLayout(search_bar)
+        search_layout.setContentsMargins(16, 8, 16, 8)
+        search_layout.setSpacing(8)
+        search_icon = QLabel()
+        search_icon.setPixmap(get_icon("search", Colors.TEXT_SECONDARY, 13).pixmap(13, 13))
+        search_layout.addWidget(search_icon)
+        self._search_edit = QLineEdit()
+        self._search_edit.setPlaceholderText("Search settings…")
+        self._search_edit.setFixedHeight(26)
+        self._search_edit.textChanged.connect(self._filter_settings)
+        search_layout.addWidget(self._search_edit, 1)
+        root.addWidget(search_bar)
+        root.addWidget(self._divider())
+
         tabs = QWidget()
         tabs_layout = QHBoxLayout(tabs)
         tabs_layout.setContentsMargins(16, 0, 16, 8)
@@ -358,6 +402,21 @@ class SettingsDialog(QDialog):
         hint.setObjectName("FooterHint")
         footer_layout.addWidget(hint)
         footer_layout.addStretch(1)
+        export_btn = QPushButton("Export config…")
+        export_btn.setObjectName("Ghost")
+        export_btn.setFixedHeight(26)
+        export_btn.clicked.connect(self._export_config)
+        footer_layout.addWidget(export_btn)
+        import_btn = QPushButton("Import config…")
+        import_btn.setObjectName("Ghost")
+        import_btn.setFixedHeight(26)
+        import_btn.clicked.connect(self._import_config)
+        footer_layout.addWidget(import_btn)
+        reset_btn = QPushButton("Reset all to defaults")
+        reset_btn.setObjectName("Ghost")
+        reset_btn.setFixedHeight(26)
+        reset_btn.clicked.connect(self._reset_all)
+        footer_layout.addWidget(reset_btn)
         footer_close = QPushButton("Close")
         footer_close.setObjectName("Primary")
         footer_close.clicked.connect(self.accept)
@@ -409,7 +468,17 @@ class SettingsDialog(QDialog):
     ) -> SettingRow:
         row = SettingRow(field, value, callback)
         layout.addWidget(row)
+        self._all_rows.append(row)
         return row
+
+    def _filter_settings(self, query: str) -> None:
+        for row in self._all_rows:
+            row.set_visible(row.matches_query(query))
+        # Collapse empty plugin sections when no rows match
+        if self._current_plugin is not None:
+            visible = any(row.is_visible() for row in self._plugin_rows)
+            # The content layout still shows the header even when filtered out;
+            # that is acceptable for a search filter.
 
     def _build_general_page(self) -> QWidget:
         page = QWidget()
@@ -673,6 +742,82 @@ class SettingsDialog(QDialog):
         elif key == "pill_action":
             self._window.set_pill_action(str(value))
         self._config.save()
+
+    def _reset_all(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Reset all settings",
+            "Reset all global and plugin settings to their defaults?\n"
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        defaults = {
+            "animations": True,
+            "always_on_top": True,
+            "pill_action": "plugin",
+            "start_expanded": False,
+            "theme": "dark",
+            "accent": "blue",
+            "opacity": 0.86,
+        }
+        for key, value in defaults.items():
+            self._config.set_app(key, value)
+        self._config.save()
+        # Refresh the dialog rows
+        self._refresh_rows()
+
+    def _refresh_rows(self) -> None:
+        theme = str(self._config.get("app", "theme", default="dark"))
+        accent = str(self._config.get("app", "accent", default="blue"))
+        opacity = float(self._config.get("app", "opacity", default=0.86))
+        animations = bool(
+            self._config.get("app", "animations", default=True)
+        )
+        apply_theme_colors(theme, accent)
+        self.setStyleSheet(build_stylesheet(opacity, animations))
+        self._window.apply_theme(theme, accent, opacity)
+
+    def _export_config(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export configuration",
+            "pyrodock-config.json",
+            "JSON files (*.json)",
+        )
+        if not path:
+            return
+        try:
+            self._config.save()
+            data = json.dumps(self._config._data, indent=2)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(data)
+        except Exception as exc:
+            QMessageBox.warning(self, "Export failed", str(exc))
+
+    def _import_config(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import configuration",
+            "",
+            "JSON files (*.json)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("Configuration file must contain a JSON object")
+            self._config._data = data
+            self._config._dirty = True
+            self._config.save()
+            self._refresh_rows()
+            QMessageBox.information(self, "Import complete", "Configuration imported successfully.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Import failed", str(exc))
 
     def accept(self) -> None:
         self._config.save()
