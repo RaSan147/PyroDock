@@ -654,6 +654,11 @@ class Header(QWidget):
         self._ip_control.clicked.connect(self._on_ip_control_clicked)
         details_layout.addWidget(self._ip_control)
 
+        self._network_rates_visible = False
+        self._temperature_visible = False
+        self._currency_visible = False
+        self._rate_items: list[tuple[QLabel, str, str]] = []
+
         self._temperature_group, self._temperature_value = self._make_header_rate(
             details_layout, "thermometer", Colors.WARNING, "GPU temperature"
         )
@@ -664,19 +669,7 @@ class Header(QWidget):
             details_layout, "upload", Colors.ACCENT, "Upload"
         )
 
-        
         self._currency_label = CopyableLabel()
-        self._currency_label.setObjectName("TileSubtitle")
-        self._currency_label.setStyleSheet(
-            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
-        )
-        details_layout.addWidget(self._currency_label)
-        
-
-        self._network_rates_visible = False
-        self._temperature_visible = False
-        self._currency_visible = False
-        self._rate_items: list[tuple[QLabel, str, str]] = []
 
         center = QVBoxLayout()
         center.setContentsMargins(0, 0, 0, 0)

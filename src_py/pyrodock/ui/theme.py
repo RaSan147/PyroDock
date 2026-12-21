@@ -85,8 +85,12 @@ THEMES: dict[str, Theme] = {
     ),
 }
 
-THEME_CHOICES: tuple[tuple[str, str], ...] = tuple(
-    (name, THEMES[name].label) for name in ("system", "dark", "midnight", "oled", "light")
+THEME_CHOICES: tuple[tuple[str, str], ...] = (
+    ("system", "System"),
+    ("dark", THEMES["dark"].label),
+    ("midnight", THEMES["midnight"].label),
+    ("oled", THEMES["oled"].label),
+    ("light", THEMES["light"].label),
 )
 
 ACCENTS: dict[str, str] = {
