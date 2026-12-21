@@ -123,12 +123,10 @@ class DockWindow(QWidget):
         self._tiles_scroll.setVisible(False)
 
         self._stack = QStackedWidget()
-        # Page 0 is a hidden placeholder used while collapsed so the stack
-        # never reveals the tiles scroll when the dock is shown collapsed.
-        self._blank = QWidget()
-        self._blank.setVisible(False)
-        self._stack.addWidget(self._blank)
         self._stack.addWidget(self._tiles_scroll)
+        # Hidden while collapsed; shown (with tiles or settings) on expand so
+        # the stack container never overlays the collapsed bar.
+        self._stack.setVisible(False)
 
         self._footer = QWidget()
         footer = QHBoxLayout(self._footer)
@@ -308,6 +306,8 @@ class DockWindow(QWidget):
             )
             self._settings_panel.closed.connect(self._close_settings)
             self._stack.addWidget(self._settings_panel)
+        self._stack.show()
+        self._footer.show()
         self._stack.setCurrentWidget(self._settings_panel)
 
     def _close_settings(self) -> None:
@@ -369,13 +369,12 @@ class DockWindow(QWidget):
         self._pill_action = action
 
     def _show_tiles_view(self) -> None:
+        self._stack.show()
         self._stack.setCurrentWidget(self._tiles_scroll)
-        self._tiles_scroll.show()
         self._footer.show()
 
     def _show_collapsed_view(self) -> None:
-        self._stack.setCurrentWidget(self._blank)
-        self._tiles_scroll.hide()
+        self._stack.hide()
         self._footer.hide()
 
     def _expand(self, animated: bool = True, force_resize: bool = False) -> None:
