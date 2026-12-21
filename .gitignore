@@ -13,3 +13,4 @@ config.tmp.json
 src_py/config.py.json
 src_py/battray_history.ini
 /local_ref.tmp
+battray_history.ini

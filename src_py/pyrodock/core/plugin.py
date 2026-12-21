@@ -62,7 +62,7 @@ class Plugin(QObject, metaclass=PluginMeta):
     def apply_settings(self, values: dict[str, object]) -> None:
         """Persist and apply a mapping of setting key to value."""
         for key, value in values.items():
-            self.ctx.config.set(value, key)
+            self.ctx.config.set(key, value)
 
     def retheme(self) -> None:
         """Refresh colors captured when the plugin built its widgets."""
