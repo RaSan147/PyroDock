@@ -122,7 +122,9 @@ mod platform {
         let width = width.clamp(1, client.right.max(1));
         let height = height.clamp(1, client.bottom.max(1));
         let top = if upward { client.bottom - height } else { 0 };
-        let diameter = radius.clamp(0, width.min(height) / 2) * 2;
+        // A region edge is 1-bit. Keep its corners looser than the drawn curve so it
+        // never cuts the anti-aliased pixels, which would look jagged.
+        let diameter = (radius / 2).clamp(0, width.min(height) / 2) * 2;
         let key = (raw, [width, top, height, diameter, client.bottom]);
         let mut last = LAST.lock().ok()?;
         if *last == Some(key) {
@@ -131,7 +133,9 @@ mod platform {
         *last = Some(key);
         Some(move || unsafe {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
-            let region = CreateRoundRectRgn(0, top, width, top + height, diameter, diameter);
+            // GDI leaves out the right and bottom edge of a round region.
+            let region =
+                CreateRoundRectRgn(0, top, width + 1, top + height + 1, diameter, diameter);
             // No GDI redraw: GPUI presents through DirectComposition.
             if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), false) == 0 {
                 tracing::warn!("could not set rounded dock window region");

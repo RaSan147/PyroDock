@@ -544,25 +544,14 @@ impl DockView {
         self.expanded || self.animating
     }
 
-    /// Checkpoint-based root_bg alpha for glass backdrop modes.
-    ///
-    /// Collapsed: translucent so the dock is visible.
-    /// Expanded: transparent so DWM mica/acrylic + rf_glass show through.
-    /// During expand/collapse animation, alpha interpolates between the two
-    /// based on expansion progress, revealing the glass backdrop in steps as
-    /// the dock grows rather than snapping on/off all at once.
+    /// Fill alpha over the glass, collapsed and expanded alike: clear while the
+    /// glass draws the backdrop, the configured opacity otherwise.
     fn glass_root_alpha(&self, opacity_val: f64) -> f64 {
-        let collapsed_alpha = opacity_val.clamp(0.2, 1.0);
-        if !self.shows_content() {
-            return collapsed_alpha;
+        if crate::glass::is_on() {
+            0.0
+        } else {
+            opacity_val.clamp(0.2, 1.0)
         }
-        if !self.animating {
-            return 0.0;
-        }
-        let range = self.layout_height.max(COLLAPSED_HEIGHT + 1.0) - COLLAPSED_HEIGHT;
-        let progress = ((self.visual_height - COLLAPSED_HEIGHT) / range).clamp(0.0, 1.0) as f64;
-        let progress = if self.expanded { progress } else { 1.0 - progress };
-        (collapsed_alpha * (1.0 - progress)).clamp(0.0, 1.0)
     }
 
     fn start_reveal(&mut self, to: f32, cx: &mut Context<Self>) {
@@ -907,7 +896,9 @@ impl DockView {
     }
 
     fn click_pill(&mut self, plugin_id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.expanded && self.active_plugin == Some(plugin_id) {
+        // A pill always leaves Settings for that plugin, never toggles it shut.
+        let left_settings = self.settings_panel.take().is_some();
+        if !left_settings && self.expanded && self.active_plugin == Some(plugin_id) {
             self.collapse(window, cx);
         } else {
             self.active_plugin = Some(plugin_id);
@@ -2049,18 +2040,12 @@ impl Render for DockView {
                 } else {
                     0.0
                 };
-                // One pixel inside the region so glass never pokes past the rounded rim.
                 crate::glass::update(
                     target.hwnd(),
                     crate::glass::GlassBackdrop::from_config(&backdrop_name),
                     theme_name != "light",
-                    [
-                        1.0,
-                        top + 1.0,
-                        (visible_w as f32 - 2.0).max(0.0),
-                        (visible_h as f32 - 2.0).max(0.0),
-                    ],
-                    radius_px - 1.0,
+                    [0.0, top, visible_w as f32, visible_h as f32],
+                    radius_px,
                 );
             }
         }
@@ -2079,7 +2064,6 @@ impl Render for DockView {
             root_bg.a = match backdrop_name.to_ascii_lowercase().as_str() {
                 "none" => 0.0,
                 "solid" => opacity_val.clamp(0.2, 1.0),
-                _ if !crate::glass::is_on() => opacity_val.clamp(0.2, 1.0),
                 _ => self.glass_root_alpha(opacity_val),
             } as f32;
             theme::override_root_bg_alpha(root_bg.a);
