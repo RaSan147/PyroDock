@@ -247,11 +247,19 @@ pub fn theme_colors(theme: &str) -> HashMap<String, Rgba> {
         m.insert("text_primary".to_string(), rgb_const(0xf1, 0xf3, 0xf7));
         m.insert("text_secondary".to_string(), rgb_const(0x9a, 0xa3, 0xb2));
         m.insert("text_muted".to_string(), rgb_const(0x5e, 0x67, 0x78));
+        m.insert("menu_bg".to_string(), rgba_const(0x16, 0x18, 0x1d, 0xf5));
+        m.insert("menu_border".to_string(), rgba_const(0xff, 0xff, 0xff, 0x1f));
+        m.insert("menu_item_selected".to_string(), rgba_const(0xff, 0xff, 0xff, 0x1a));
+        m.insert("menu_separator".to_string(), rgba_const(0xff, 0xff, 0xff, 0x14));
     } else {
         m.insert("root_bg".to_string(), rgb_const(0xee, 0xf1, 0xf6));
         m.insert("text_primary".to_string(), rgb_const(0x14, 0x18, 0x21));
         m.insert("text_secondary".to_string(), rgb_const(0x37, 0x41, 0x51));
         m.insert("text_muted".to_string(), rgb_const(0x5b, 0x64, 0x72));
+        m.insert("menu_bg".to_string(), rgba_const(0xf8, 0xf9, 0xfb, 0xf8));
+        m.insert("menu_border".to_string(), rgba_const(0x00, 0x00, 0x00, 0x18));
+        m.insert("menu_item_selected".to_string(), rgba_const(0x00, 0x00, 0x00, 0x10));
+        m.insert("menu_separator".to_string(), rgba_const(0x00, 0x00, 0x00, 0x10));
     }
     m
 }

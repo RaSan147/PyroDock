@@ -27,6 +27,7 @@ default-features = false
 features = ["system", "network"]
 
 [target.'cfg(windows)'.dependencies]
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 windows = { version = "0.101", features = [
   "Wdk_Graphics_Direct3D",
   "Win32_Foundation",

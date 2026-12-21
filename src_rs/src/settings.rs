@@ -3,9 +3,10 @@ use std::cell::RefCell;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Context, InteractiveElement, SharedString, div, px, svg};
+use serde_json::Value;
 
 use crate::config::Config;
-use crate::plugin::Plugin;
+use crate::plugin::{Plugin, SettingField, SettingKind};
 use crate::theme::{self, color, font, radius, ACCENT_CHOICES, BACKDROP_CHOICES, THEME_CHOICES};
 use crate::widgets;
 use crate::window::DockView;
@@ -32,6 +33,7 @@ pub struct SettingsPanelState {
     pub search: String,
     pub selected_plugin: Option<usize>,
     pub showing: bool,
+    pub editing_field: Option<(String, String)>,
 }
 
 impl SettingsPanelState {
@@ -41,6 +43,7 @@ impl SettingsPanelState {
             search: String::new(),
             selected_plugin: None,
             showing: false,
+            editing_field: None,
         }
     }
 }
@@ -259,12 +262,17 @@ fn render_general(
     let config_ref = config.borrow();
     let animations = read_app_value(&config_ref, "app.animations").as_bool().unwrap_or(true);
     let always_on_top = read_app_value(&config_ref, "app.always_on_top").as_bool().unwrap_or(true);
+    let pill_action = read_app_value(&config_ref, "app.pill_action")
+        .as_str()
+        .unwrap_or("plugin")
+        .to_string();
     let start_expanded = read_app_value(&config_ref, "app.start_expanded").as_bool().unwrap_or(false);
     drop(config_ref);
 
     let c1 = config.clone();
     let c2 = config.clone();
     let c3 = config.clone();
+    let c4 = config.clone();
     let rows: Vec<AnyElement> = vec![
         setting_row_toggle(
             cx,
@@ -277,6 +285,7 @@ fn render_general(
                 c.set(&["app", "animations"], serde_json::Value::Bool(enabled));
                 drop(c);
                 this.set_animations_enabled(enabled, cx);
+                this.save_config();
                 cx.notify();
             },
         ),
@@ -291,6 +300,7 @@ fn render_general(
                 c.set(&["app", "always_on_top"], serde_json::Value::Bool(enabled));
                 drop(c);
                 this.set_always_on_top(enabled, cx);
+                this.save_config();
                 cx.notify();
             },
         ),
@@ -300,12 +310,13 @@ fn render_general(
             "Pill click action",
             "What clicking a plugin pill does.",
             "app.pill_action",
-            "plugin",
+            &pill_action,
             vec![("plugin", "Show that plugin"), ("all", "Show all tiles")],
-            move |_this, cx, selected| {
+            move |this, cx, selected| {
                 let mut c = c3.borrow_mut();
                 c.set(&["app", "pill_action"], serde_json::Value::String(selected.clone()));
                 drop(c);
+                this.save_config();
                 cx.notify();
             },
         ),
@@ -315,8 +326,12 @@ fn render_general(
             "Start expanded",
             "Open the dock expanded on startup.",
             start_expanded,
-            move |_this, _cx, _enabled| {
-                // Stored in config only; applied on next launch.
+            move |this, cx, enabled| {
+                let mut c = c4.borrow_mut();
+                c.set(&["app", "start_expanded"], serde_json::Value::Bool(enabled));
+                drop(c);
+                this.save_config();
+                cx.notify();
             },
         ),
     ];
@@ -456,7 +471,7 @@ fn render_appearance(
             "Dock opacity",
             "Transparency of the dock backdrop.",
             "app.opacity",
-            &format!("{:.0}%", opacity * 100.0),
+            &format!("{:.2}", opacity),
             opacity_choices,
             move |this, cx, selected| {
                 let opacity_val: f64 = selected.parse().unwrap_or(0.86);
@@ -491,25 +506,342 @@ fn render_appearance(
 }
 
 fn render_plugins(
-    _state: &mut SettingsPanelState,
-    _config: Rc<RefCell<Config>>,
-    _plugins: &[Box<dyn Plugin>],
-    _cx: &mut Context<DockView>,
-    _query: &str,
+    state: &mut SettingsPanelState,
+    config: Rc<RefCell<Config>>,
+    plugins: &[Box<dyn Plugin>],
+    cx: &mut Context<DockView>,
+    query: &str,
 ) -> AnyElement {
+    let editing = state.editing_field.clone();
+    let query_lower = query.trim().to_lowercase();
+    let config_ref = config.borrow();
+    let mut sections: Vec<AnyElement> = Vec::new();
+    for plugin in plugins.iter() {
+        let fields = plugin.settings_fields();
+        if fields.is_empty() {
+            continue;
+        }
+        let plugin_id = plugin.id();
+        let plugin_name = plugin.name();
+        let plugin_icon = plugin.icon();
+        let plugin_matches = query_lower.is_empty()
+            || plugin_name.to_lowercase().contains(&query_lower)
+            || plugin_id.to_lowercase().contains(&query_lower);
+        let filtered_fields: Vec<&SettingField> = fields
+            .iter()
+            .filter(|f| {
+                plugin_matches
+                    || f.label.to_lowercase().contains(&query_lower)
+                    || f.description.to_lowercase().contains(&query_lower)
+            })
+            .collect();
+        if filtered_fields.is_empty() {
+            continue;
+        }
+        let c = config.clone();
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(radius::TILE)
+            .bg(color::TILE_BG())
+            .border_1()
+            .border_color(color::TILE_BORDER())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        svg()
+                            .path(crate::icons::icon_path(plugin_icon))
+                            .size(px(14.))
+                            .text_color(color::ACCENT()),
+                    )
+                    .child(
+                        div()
+                            .text_size(font::MENU_SIZE())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color::TEXT_PRIMARY())
+                            .child(plugin_name),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(
+                        filtered_fields
+                            .into_iter()
+                            .map(|field| {
+                                let pc = c.clone();
+                                render_plugin_setting_row(
+                                    cx,
+                                    plugin_id,
+                                    field,
+                                    &config_ref,
+                                    editing.as_ref(),
+                                    move |this, cx, values| {
+                                        let mut config = pc.borrow_mut();
+                                        for (k, v) in &values {
+                                            config.set_scoped(plugin_id, k, v.clone());
+                                        }
+                                        drop(config);
+                                        this.save_config();
+                                        cx.notify();
+                                    },
+                                )
+                            })
+                        )
+                    );
+        sections.push(section.into_any_element());
+    }
+    drop(config_ref);
+    if sections.is_empty() {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(font::MENU_SIZE())
+                    .text_color(color::TEXT_MUTED())
+                    .child("No per-plugin settings available."),
+            )
+            .into_any_element();
+    }
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(
-            div()
-                .text_size(font::MENU_SIZE())
-                .text_color(color::TEXT_MUTED())
-                .child("Per-plugin settings coming soon."),
-        )
+        .children(sections)
         .into_any_element()
 }
 
+fn render_plugin_setting_row<F>(
+    cx: &mut Context<DockView>,
+    plugin_id: &'static str,
+    field: &SettingField,
+    config: &Config,
+    editing: Option<&(String, String)>,
+    on_change: F,
+) -> AnyElement
+where
+    F: Fn(&mut DockView, &mut Context<DockView>, Vec<(&str, Value)>) + 'static,
+{
+    let current = config
+        .get_scoped(plugin_id, field.key)
+        .cloned()
+        .unwrap_or(field.default.clone());
+    let current_str = match &current {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let checked = matches!(&current, Value::Bool(true));
+    let field_placeholder_owned = field.placeholder.to_string();
+    let on_change = Rc::new(on_change);
+
+    let field_key = field.key;
+    match field.kind {
+        SettingKind::Toggle => setting_row_toggle(
+            cx,
+            field_key,
+            field.label,
+            field.description,
+            checked,
+            move |this, cx, enabled| {
+                let on_change = Rc::clone(&on_change);
+                on_change(this, cx, vec![(field_key, Value::Bool(enabled))]);
+            },
+        ),
+        SettingKind::Combo => {
+            let choices = field.choices.clone();
+            let current_val = current_str.clone();
+            setting_row_combo(
+                cx,
+                field_key,
+                field.label,
+                field.description,
+                plugin_id,
+                &current_val,
+                choices,
+                move |this, cx, selected| {
+                    let on_change = Rc::clone(&on_change);
+                    on_change(this, cx, vec![(field_key, Value::String(selected))]);
+                },
+            )
+        }
+        SettingKind::Text | SettingKind::Int | SettingKind::Float | SettingKind::Opacity => {
+            let placeholder = if field_placeholder_owned.is_empty() {
+                field.default.to_string()
+            } else {
+                field_placeholder_owned
+            };
+            let edit_id = format!("{plugin_id}.{field_key}");
+            let is_editing = editing.map(|(k, _)| k.as_str()) == Some(edit_id.as_str());
+            let draft = if is_editing {
+                editing
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| current_str.clone())
+            } else {
+                current_str.clone()
+            };
+            let display = if draft.is_empty() {
+                placeholder.clone()
+            } else if is_editing {
+                format!("{draft}|")
+            } else {
+                draft.clone()
+            };
+            let kind = field.kind;
+            let edit_id_click = edit_id.clone();
+            let initial_draft = current_str.clone();
+            let edit_id_key = edit_id.clone();
+            let on_change_key = Rc::clone(&on_change);
+            let focus = cx.focus_handle();
+            let focus_click = focus.clone();
+            let input_box = div()
+                .id(SharedString::from(format!("setting-input-{edit_id}")))
+                .track_focus(&focus)
+                .min_w(px(72.))
+                .max_w(px(150.))
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(radius::BTN)
+                .bg(color::BTN_BG())
+                .border_1()
+                .border_color(if is_editing {
+                    color::ACCENT()
+                } else {
+                    color::ACTION_BORDER()
+                })
+                .cursor_text()
+                .text_size(px(10.))
+                .text_color(if draft.is_empty() && !is_editing {
+                    color::TEXT_MUTED()
+                } else {
+                    color::TEXT_PRIMARY()
+                })
+                .child(display)
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    cx.stop_propagation();
+                    focus_click.focus(window, cx);
+                    if let Some(st) = this.settings_panel.as_mut() {
+                        if st.editing_field.as_ref().map(|(k, _)| k.as_str())
+                            != Some(edit_id_click.as_str())
+                        {
+                            st.editing_field =
+                                Some((edit_id_click.clone(), initial_draft.clone()));
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
+                    let Some(st) = this.settings_panel.as_mut() else {
+                        return;
+                    };
+                    if st.editing_field.as_ref().map(|(k, _)| k.as_str())
+                        != Some(edit_id_key.as_str())
+                    {
+                        return;
+                    }
+                    let key = event.keystroke.key.as_str();
+                    let mut commit_val: Option<Value> = None;
+                    let mut cancel = false;
+                    if let Some((_, buf)) = st.editing_field.as_mut() {
+                        match key {
+                            "escape" => {
+                                cancel = true;
+                            }
+                            "enter" => {
+                                commit_val = Some(parse_setting_value(kind, buf));
+                            }
+                            "backspace" => {
+                                buf.pop();
+                                commit_val = Some(parse_setting_value(kind, buf));
+                            }
+                            _ => {
+                                if let Some(ch) = event.keystroke.key_char.as_deref() {
+                                    for c in ch.chars() {
+                                        let allowed = match kind {
+                                            SettingKind::Int => {
+                                                c.is_ascii_digit() || (c == '-' && buf.is_empty())
+                                            }
+                                            SettingKind::Float | SettingKind::Opacity => {
+                                                c.is_ascii_digit()
+                                                    || (c == '.' && !buf.contains('.'))
+                                                    || (c == '-' && buf.is_empty())
+                                            }
+                                            _ => !c.is_control(),
+                                        };
+                                        if allowed {
+                                            buf.push(c);
+                                        }
+                                    }
+                                    commit_val = Some(parse_setting_value(kind, buf));
+                                }
+                            }
+                        }
+                    }
+                    if cancel {
+                        st.editing_field = None;
+                        cx.notify();
+                        return;
+                    }
+                    if key == "enter" {
+                        st.editing_field = None;
+                    }
+                    if let Some(val) = commit_val {
+                        on_change_key(this, cx, vec![(field_key, val)]);
+                    }
+                    cx.notify();
+                }));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(radius::BTN)
+                .bg(color::TILE_BG())
+                .border_1()
+                .border_color(color::TILE_BORDER())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(color::TEXT_PRIMARY())
+                                .child(field.label),
+                        )
+                        .child(if field.description.is_empty() {
+                            div().into_any_element()
+                        } else {
+                            div()
+                                .text_size(px(10.))
+                                .text_color(color::TEXT_MUTED())
+                                .child(field.description)
+                                .into_any_element()
+                        }),
+                )
+                .child(input_box)
+                .into_any_element()
+        }
+    }
+}
 fn setting_row_toggle<F>(
     cx: &mut Context<DockView>,
     key: &'static str,
@@ -525,11 +857,12 @@ where
     let on_change = Box::new(on_change);
     let mut toggle = div()
         .id(SharedString::from(format!("setting-toggle-{key_owned}")))
-        .size(px(36.))
+        .w(px(36.))
         .h(px(20.))
+        .px(px(2.))
         .flex()
         .items_center()
-        .justify_center()
+        .justify_start()
         .rounded(px(10.))
         .bg(if checked { color::ACCENT() } else { color::BTN_BG() })
         .border_1()
@@ -540,7 +873,7 @@ where
                 .size(px(14.))
                 .rounded_full()
                 .bg(white_rgba())
-                .ml(if checked { px(16. - 2. - 14.) } else { px(2.) }),
+                .ml(if checked { px(16.) } else { px(0.) }),
         );
     toggle = toggle.on_click(cx.listener(move |this, _event, _window, cx| {
         let new_value = !checked;
@@ -599,7 +932,7 @@ fn setting_row_combo<F>(
 where
     F: Fn(&mut DockView, &mut Context<DockView>, String) + 'static,
 {
-    let key_owned = key.to_string();
+    let _key_owned = key.to_string();
     let choices_owned = choices.clone();
     let current_owned = current.to_string();
     let on_select = Rc::new(on_select);
@@ -618,11 +951,13 @@ where
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(6.))
         .rounded(radius::BTN)
         .bg(color::BTN_BG())
         .border_1()
         .border_color(color::ACTION_BORDER())
         .cursor_pointer()
+        .hover(|s| s.bg(color::BTN_BG_HOVER()).border_color(color::BTN_BORDER_HOVER()))
         .child(
             div()
                 .text_size(px(10.))
@@ -692,6 +1027,22 @@ where
         )
         .child(btn)
         .into_any_element()
+}
+
+fn parse_setting_value(kind: SettingKind, raw: &str) -> Value {
+    match kind {
+        SettingKind::Int => raw
+            .trim()
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| Value::String(raw.to_string())),
+        SettingKind::Float | SettingKind::Opacity => raw
+            .trim()
+            .parse::<f64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| Value::String(raw.to_string())),
+        _ => Value::String(raw.to_string()),
+    }
 }
 
 fn white_rgba() -> gpui::Rgba {

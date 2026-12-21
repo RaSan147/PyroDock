@@ -4317,6 +4317,7 @@ dependencies = [
  "obws",
  "raw-window-handle",
  "reqwest",
+ "rf-glass",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -4790,6 +4791,18 @@ dependencies = [
  "tiny-skia",
  "usvg",
  "zune-jpeg",
+]
+
+[[package]]
+name = "rf-glass"
+version = "1.3.0"
+source = "git+https://github.com/gelenmedya/rustyfiles?rev=c9cc4c8a2d257e91e01d15694f2770c3b33ed28c#c9cc4c8a2d257e91e01d15694f2770c3b33ed28c"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "windows 0.62.2",
+ "windows-collections 0.3.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@
 mod chrome;
 mod config;
 mod diagnostics;
+mod glass;
 #[path = "battery_history.rs"]
 mod history;
 mod hid_util;

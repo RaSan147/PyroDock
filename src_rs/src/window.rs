@@ -622,7 +622,7 @@ impl DockView {
         }
     }
 
-    fn save_config(&mut self) {
+    pub(crate) fn save_config(&mut self) {
         {
             let mut config = self.config.borrow_mut();
             config.set(&["window", "expanded"], Value::Bool(self.expanded));
@@ -714,12 +714,24 @@ impl DockView {
         drop(config);
         self.save_config();
 
-        theme::set_config_overrides(
-            theme::theme_colors(&theme_name),
-            Default::default(),
-            Default::default(),
-        );
-        let _ = (accent_name, opacity_val, backdrop_name);
+        let mut colors = theme::theme_colors(&theme_name);
+        if let Some((_, _, accent_rgba)) = theme::ACCENT_CHOICES
+            .iter()
+            .find(|(k, _, _)| *k == accent_name)
+        {
+            colors.insert("accent".to_string(), *accent_rgba);
+        }
+        if let Some(bg) = colors.get_mut("root_bg") {
+            let alpha = match backdrop_name.to_ascii_lowercase().as_str() {
+                "hyperglass" => (opacity_val * 0.15).clamp(0.04, 0.25),
+                "acrylic" => (opacity_val * 0.25).clamp(0.06, 0.38),
+                "mica" => (opacity_val * 0.30).clamp(0.08, 0.45),
+                "none" => 0.0,
+                _ => opacity_val.clamp(0.2, 1.0),
+            };
+            bg.a = alpha as f32;
+        }
+        theme::set_config_overrides(colors, Default::default(), Default::default());
         cx.notify();
     }
 
@@ -2000,6 +2012,45 @@ impl Render for DockView {
         let visible_px = (visual_height * window.scale_factor()).round() as i32;
         chrome::set_visible_height(visible_px, upward);
         chrome::set_visible_region(window, visible_px, upward);
+        {
+            let cfg = self.config.borrow();
+            let backdrop_name = cfg
+                .get(&["app", "backdrop"])
+                .and_then(|v| v.as_str())
+                .unwrap_or("mica")
+                .to_string();
+            let theme_name = cfg
+                .get(&["app", "theme"])
+                .and_then(|v| v.as_str())
+                .unwrap_or("dark")
+                .to_string();
+            let opacity_val = cfg
+                .get(&["app", "opacity"])
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.86);
+            drop(cfg);
+            chrome::set_backdrop(window, &backdrop_name, theme_name != "light", opacity_val);
+            if let Some(target) = chrome::window_target(window) {
+                let scale = window.scale_factor();
+                let bounds = window.bounds();
+                let w_px = (f32::from(bounds.size.width) * scale).round().max(0.0);
+                let total_h_px = (f32::from(bounds.size.height) * scale).round().max(0.0);
+                let h_px = (visible_px as f32).clamp(0.0, total_h_px);
+                let top_px = if upward {
+                    (total_h_px - h_px).max(0.0)
+                } else {
+                    0.0
+                };
+                let radius_px = f32::from(theme::radius::ROOT) * scale;
+                crate::glass::update(
+                    target.hwnd(),
+                    crate::glass::GlassBackdrop::from_config(&backdrop_name),
+                    theme_name != "light",
+                    [0.0, top_px, w_px, h_px],
+                    radius_px,
+                );
+            }
+        }
         let header = self.render_header(cx);
         // The content is laid out at its final expanded height and pinned to the
         // stable edge. Expansion/collapse animates only the clipped viewport layer;
@@ -2012,6 +2063,25 @@ impl Render for DockView {
         } else {
             COLLAPSED_HEIGHT
         };
+        let mut root_bg = color::ROOT_BG();
+        {
+            let cfg = self.config.borrow();
+            let backdrop_name = cfg
+                .get(&["app", "backdrop"])
+                .and_then(|v| v.as_str())
+                .unwrap_or("mica");
+            let opacity_val = cfg
+                .get(&["app", "opacity"])
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.86);
+            root_bg.a = match backdrop_name.to_ascii_lowercase().as_str() {
+                "hyperglass" => (opacity_val * 0.15).clamp(0.04, 0.25),
+                "acrylic" => (opacity_val * 0.25).clamp(0.06, 0.38),
+                "mica" => (opacity_val * 0.30).clamp(0.08, 0.45),
+                "none" => 0.0,
+                _ => opacity_val.clamp(0.2, 1.0),
+            } as f32;
+        }
         let mut panel = div()
             .id("dock-panel")
             .absolute()
@@ -2020,7 +2090,7 @@ impl Render for DockView {
             .flex()
             .flex_col()
             .rounded(radius::ROOT)
-            .bg(color::ROOT_BG())
+            .bg(root_bg)
             .overflow_hidden()
             .font_family(font::FAMILY())
             .text_color(color::TEXT_PRIMARY())

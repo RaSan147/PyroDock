@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::config::Config;
-use crate::plugin::{ActionSpec, Header, MenuEntry, PillControl, Plugin, Status};
+use crate::plugin::{ActionSpec, Header, MenuEntry, PillControl, Plugin, SettingField, Status};
 use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
@@ -621,6 +621,78 @@ impl Plugin for ObsPlugin {
 
     fn detail_height(&self) -> f32 {
         94.0
+    }
+
+    fn settings_fields(&self) -> Vec<SettingField> {
+        vec![
+            SettingField::text(
+                "host",
+                "Host",
+                "127.0.0.1",
+                "127.0.0.1",
+            ),
+            SettingField::int(
+                "port",
+                "Port",
+                1,
+                65535,
+                1,
+                4455,
+            ),
+            SettingField::text(
+                "password",
+                "Password",
+                "",
+                "",
+            ),
+        ]
+    }
+
+    fn apply_settings(&mut self, values: &[(&str, Value)], _cx: &mut Context<DockView>) {
+        let mut host = "127.0.0.1".to_string();
+        let mut port: u16 = 4455;
+        let mut password = String::new();
+        let mut changed = false;
+        for (key, value) in values {
+            match *key {
+                "host" => {
+                    if let Value::String(v) = value {
+                        host = v.clone();
+                        self.config
+                            .borrow_mut()
+                            .set_scoped("obs", "host", Value::String(v.clone()));
+                        changed = true;
+                    }
+                }
+                "port" => {
+                    if let Value::Number(n) = value {
+                        port = n.as_u64().unwrap_or(4455) as u16;
+                        self.config
+                            .borrow_mut()
+                            .set_scoped("obs", "port", Value::from(port as i64));
+                        changed = true;
+                    }
+                }
+                "password" => {
+                    if let Value::String(v) = value {
+                        password = v.clone();
+                        self.config
+                            .borrow_mut()
+                            .set_scoped("obs", "password", Value::String(v.clone()));
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            let mut settings = self.settings.lock().unwrap();
+            settings.host = host.clone();
+            settings.port = port;
+            settings.password = password;
+            // Rebuild URL
+            settings.url = format!("ws://{host}:{port}");
+        }
     }
 }
 

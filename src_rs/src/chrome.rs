@@ -6,6 +6,12 @@ pub struct WindowTarget {
     scale: f32,
 }
 
+impl WindowTarget {
+    pub fn hwnd(self) -> isize {
+        self.hwnd
+    }
+}
+
 pub fn backdrop() -> WindowBackgroundAppearance {
     WindowBackgroundAppearance::Transparent
 }
@@ -428,9 +434,39 @@ mod platform {
         }
     }
 
-    /// GPUI's `Transparent` window background enables acrylic on Windows. Turn the
-    /// accent off again so the only visible pixels are the rounded root itself.
-    fn disable_accent(hwnd: HWND) {
+    /// Apply Windows backdrop material (Mica, Acrylic, HyperGlass, Solid, None).
+    /// Memoized per `(hwnd, backdrop, dark, opacity_byte)` so calling it every
+    /// render frame is a no-op when unchanged.
+    pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64) {
+        use std::sync::{Mutex, OnceLock};
+        static LAST: OnceLock<Mutex<Option<(isize, String, bool, u8)>>> = OnceLock::new();
+        let Some(hwnd_raw) = hwnd_of(window) else { return };
+        let alpha_byte = (opacity.clamp(0.15, 1.0) * 255.0).round() as u8;
+        let key = (hwnd_raw, backdrop.to_ascii_lowercase(), dark, alpha_byte);
+        let cache = LAST.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.as_ref() == Some(&key) {
+                return;
+            }
+            *guard = Some(key.clone());
+        }
+
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let _ = set_dwm_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_val);
+
+        // Always disable DWM system backdrop & accent policy on the envelope window:
+        // Windows DWM paints Mica/Acrylic over the full rectangular HWND and ignores
+        // SetWindowRgn, which produces a dark ghost rectangle above the collapsed dock.
+        let dwm_backdrop_attr =
+            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38);
+        let sbt_none: i32 = 1; // DWMSBT_NONE
+        let _ = set_dwm_attribute(hwnd, dwm_backdrop_attr, &sbt_none);
+        disable_accent(hwnd);
+        let _ = (key.1.as_str(), alpha_byte);
+    }
+
+    fn apply_accent_policy(hwnd: HWND, state: i32, flags: i32, gradient_color: u32) {
         use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
         use windows::core::PCSTR;
         #[repr(C)]
@@ -460,9 +496,9 @@ mod platform {
             let func: unsafe extern "system" fn(HWND, *mut CompositionData) -> i32 =
                 core::mem::transmute(proc);
             let mut policy = AccentPolicy {
-                state: 0,
-                flags: 2,
-                gradient_color: 0,
+                state,
+                flags,
+                gradient_color,
                 animation_id: 0,
             };
             let mut data = CompositionData {
@@ -472,6 +508,12 @@ mod platform {
             };
             let _ = func(hwnd, &mut data);
         }
+    }
+
+    /// GPUI's `Transparent` window background enables acrylic on Windows. Turn the
+    /// accent off again so the only visible pixels are the rounded root itself.
+    fn disable_accent(hwnd: HWND) {
+        apply_accent_policy(hwnd, 0, 2, 0);
     }
 
     /// Move/resize a window so its *content* ends up at `bounds`.
@@ -596,3 +638,11 @@ pub fn hide_window(window: &Window) {
 
 #[cfg(not(windows))]
 pub fn hide_window(_window: &Window) {}
+
+#[cfg(windows)]
+pub fn set_backdrop(window: &Window, backdrop: &str, dark: bool, opacity: f64) {
+    platform::set_backdrop(window, backdrop, dark, opacity);
+}
+
+#[cfg(not(windows))]
+pub fn set_backdrop(_window: &Window, _backdrop: &str, _dark: bool, _opacity: f64) {}

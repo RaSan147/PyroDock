@@ -10,7 +10,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status};
+use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, SettingField, Status};
 use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
@@ -253,6 +253,74 @@ impl Plugin for CurrencyPlugin {
                 MenuEntry::new(format!("{code} · {name}"), format!("select_{key}:{code}"))
             })
             .collect()
+    }
+
+    fn settings_fields(&self) -> Vec<SettingField> {
+        vec![
+            SettingField::text(
+                "from",
+                "Source currency",
+                "USD",
+                "",
+            ),
+            SettingField::text(
+                "to",
+                "Target currency",
+                "EUR",
+                "",
+            ),
+            SettingField::int(
+                "refresh_interval_minutes",
+                "Refresh interval",
+                1,
+                1440,
+                1,
+                15,
+            ),
+        ]
+    }
+
+    fn apply_settings(&mut self, values: &[(&str, Value)], cx: &mut Context<DockView>) {
+        let mut from_changed = false;
+        let mut to_changed = false;
+        for (key, value) in values {
+            match *key {
+                "from" => {
+                    if let Value::String(v) = value {
+                        let code = v.trim().to_uppercase();
+                        if let Ok(mut state) = self.state.lock() {
+                            state.from = code.clone();
+                        }
+                        self.config
+                            .borrow_mut()
+                            .set_scoped("currency", "from", Value::String(code));
+                        from_changed = true;
+                    }
+                }
+                "to" => {
+                    if let Value::String(v) = value {
+                        let code = v.trim().to_uppercase();
+                        if let Ok(mut state) = self.state.lock() {
+                            state.to = code.clone();
+                        }
+                        self.config
+                            .borrow_mut()
+                            .set_scoped("currency", "to", Value::String(code));
+                        to_changed = true;
+                    }
+                }
+                "refresh_interval_minutes" => {
+                    if let Value::Number(n) = value {
+                        let _ = n.as_u64();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if from_changed || to_changed {
+            let _ = request_rate_if_needed(Arc::clone(&self.state));
+            cx.notify();
+        }
     }
 
     fn render_detail(&self, cx: &mut Context<DockView>) -> AnyElement {
