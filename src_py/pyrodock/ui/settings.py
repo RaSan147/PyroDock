@@ -248,15 +248,18 @@ class SettingsPanel(QWidget):
         self._window = window
         self._config = config
         self._plugins = plugins
+        self.setObjectName("SettingsPanel")
         self._plugin_rows: list[SettingRow] = []
         self._current_plugin: Plugin | None = None
         self._tab_buttons: dict[str, QPushButton] = {}
         self._all_rows: list[SettingRow] = []
         self._search_edit: QLineEdit | None = None
 
-        theme, accent, opacity, animations, _ = self._read_theme_settings()
+        theme, accent, opacity, animations, backdrop = self._read_theme_settings()
         apply_theme_colors(theme, accent)
-        self.setStyleSheet(build_stylesheet(opacity, animations))
+        self.setStyleSheet(
+            build_stylesheet(opacity, animations, backdrop)
+        )
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         self._build()
@@ -704,7 +707,9 @@ class SettingsPanel(QWidget):
             self._config.get("app", "backdrop", default="mica")
         )
         apply_theme_colors(theme, accent)
-        self.setStyleSheet(build_stylesheet(opacity, animations))
+        self.setStyleSheet(
+            build_stylesheet(opacity, animations, backdrop)
+        )
         self._window.apply_theme(theme, accent, opacity, backdrop)
         if key == "animations":
             self._window.set_animations_enabled(bool(value))
@@ -751,7 +756,9 @@ class SettingsPanel(QWidget):
             self._config.get("app", "backdrop", default="mica")
         )
         apply_theme_colors(theme, accent)
-        self.setStyleSheet(build_stylesheet(opacity, animations))
+        self.setStyleSheet(
+            build_stylesheet(opacity, animations, backdrop)
+        )
         self._window.apply_theme(theme, accent, opacity, backdrop)
 
     def _export_config(self) -> None:

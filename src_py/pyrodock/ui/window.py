@@ -84,7 +84,10 @@ class DockWindow(QWidget):
             self._config.get("app", "pill_action", default="plugin")
         )
         apply_theme_colors(theme, accent)
-        self.setStyleSheet(build_stylesheet(self._opacity, self._animations))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setStyleSheet(
+            build_stylesheet(self._opacity, self._animations, self._backdrop)
+        )
         self.setObjectName("Root")
 
         self._build_shell()
@@ -297,6 +300,12 @@ class DockWindow(QWidget):
             self._expand(animated=True)
 
     def open_settings(self) -> None:
+        if (
+            self._settings_panel is not None
+            and self._stack.currentWidget() is self._settings_panel
+        ):
+            self._settings_panel.closed.emit()
+            return
         if not self._expanded:
             self._show_only_plugin(None)
             self._expand(animated=False)
@@ -309,12 +318,15 @@ class DockWindow(QWidget):
         self._stack.show()
         self._footer.show()
         self._stack.setCurrentWidget(self._settings_panel)
+        self._settings_button.setToolTip("Back to dock")
 
     def _close_settings(self) -> None:
         if self._expanded:
             self._show_tiles_view()
         else:
             self._show_collapsed_view()
+        self._settings_button.setToolTip("Settings")
+        self._config.flush()
 
     def apply_theme(
         self,
@@ -337,8 +349,11 @@ class DockWindow(QWidget):
         self._backdrop = str(
             backdrop or self._config.get("app", "backdrop", default="mica")
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         apply_theme_colors(theme, accent)
-        self.setStyleSheet(build_stylesheet(self._opacity, self._animations))
+        self.setStyleSheet(
+            build_stylesheet(self._opacity, self._animations, self._backdrop)
+        )
         self._apply_backdrop()
         self._retheme_all()
 
@@ -370,6 +385,7 @@ class DockWindow(QWidget):
 
     def _show_tiles_view(self) -> None:
         self._stack.show()
+        self._tiles_scroll.show()
         self._stack.setCurrentWidget(self._tiles_scroll)
         self._footer.show()
 
@@ -468,9 +484,6 @@ class DockWindow(QWidget):
         if self._expanded:
             self.setMinimumHeight(min(MIN_EXPANDED_HEIGHT, self.height()))
             self._size_grip.setVisible(True)
-        else:
-            self._tiles_scroll.hide()
-            self._footer.hide()
 
     def _restore_geometry(self) -> None:
         geom = self._config.get("window", "geometry", default=None)
@@ -484,6 +497,8 @@ class DockWindow(QWidget):
             self.resize(max(MIN_WIDTH, min(MAX_WIDTH, w)), COLLAPSED_HEIGHT)
             if h >= MIN_EXPANDED_HEIGHT:
                 self._expanded_height = h
+            if QGuiApplication.screenAt(self.frameGeometry().center()) is None:
+                self._place_default()
             return
         self._place_default()
 
@@ -535,6 +550,7 @@ class DockWindow(QWidget):
         QApplication.quit()
 
     def _apply_backdrop(self) -> None:
-        tint = bg_with_alpha(Colors.BG, self._opacity)
+        tint_alpha = max(0.18, min(1.0, self._opacity * 0.65))
+        tint = bg_with_alpha(Colors.BG, tint_alpha)
         style = apply_backdrop(self, style=self._backdrop, acrylic_tint=tint)
         log.debug("backdrop=%s", style)

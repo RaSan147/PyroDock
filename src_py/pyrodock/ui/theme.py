@@ -32,13 +32,13 @@ THEMES: dict[str, Theme] = {
         name="dark",
         label="Dark",
         dark=True,
-        bg="#0d1016",
-        surface="#151a22",
-        surface_alt="#1b212b",
+        bg="#0e1016",
+        surface="#12151c",
+        surface_alt="#14171f",
         surface_hover="#222a36",
-        text="#e9ecf3",
+        text="#f1f3f7",
         text_secondary="#9aa3b2",
-        text_muted="#626b7c",
+        text_muted="#5e6778",
         border="rgba(255, 255, 255, 0.09)",
         border_strong="rgba(255, 255, 255, 0.16)",
     ),
@@ -69,6 +69,7 @@ BACKDROP_CHOICES: tuple[tuple[str, str], ...] = (
     ("mica", "Mica"),
     ("acrylic", "Acrylic"),
     ("solid", "Solid"),
+    ("none", "None"),
 )
 
 ACCENTS: dict[str, str] = {
@@ -189,9 +190,9 @@ def _palette(theme: Theme, accent_hex: str) -> dict[str, object]:
 
 
 class Colors:
-    TEXT_PRIMARY = "#e9ecf3"
+    TEXT_PRIMARY = "#f1f3f7"
     TEXT_SECONDARY = "#9aa3b2"
-    TEXT_MUTED = "#626b7c"
+    TEXT_MUTED = "#5e6778"
 
     SUCCESS = "#34d399"
     WARNING = "#fbbf24"
@@ -201,9 +202,9 @@ class Colors:
     ACCENT_SOFT = "rgba(96, 165, 250, 0.16)"
     ON_ACCENT = "#ffffff"
 
-    BG = "#0d1016"
-    SURFACE = "#151a22"
-    SURFACE_ALT = "#1b212b"
+    BG = "#0e1016"
+    SURFACE = "#12151c"
+    SURFACE_ALT = "#14171f"
     SURFACE_HOVER = "#222a36"
     BORDER = "rgba(255, 255, 255, 0.09)"
     BORDER_STRONG = "rgba(255, 255, 255, 0.16)"
@@ -216,18 +217,18 @@ class Colors:
     ICON_BG = "rgba(255, 255, 255, 0.055)"
     ICON_BORDER = "rgba(255, 255, 255, 0.09)"
 
-    DIALOG_BG = "#151a22"
+    DIALOG_BG = "#12151c"
     DIALOG_BORDER = "rgba(255, 255, 255, 0.16)"
     INPUT_BG = "rgba(255, 255, 255, 0.05)"
     INPUT_BORDER = "rgba(255, 255, 255, 0.12)"
     INPUT_BG_FOCUS = "rgba(255, 255, 255, 0.08)"
-    MENU_BG = "#1b212b"
+    MENU_BG = "#14171f"
     LIST_BG = "rgba(255, 255, 255, 0.025)"
     SCROLLBAR = "rgba(255, 255, 255, 0.18)"
     SCROLLBAR_HOVER = "rgba(255, 255, 255, 0.34)"
     DIVIDER = "rgba(255, 255, 255, 0.09)"
     GRID = "rgba(255, 255, 255, 0.10)"
-    POPUP_BG = "#1b212b"
+    POPUP_BG = "#14171f"
     POPUP_BORDER = "rgba(255, 255, 255, 0.16)"
 
     STATUS = {
@@ -258,24 +259,30 @@ def bg_with_alpha(hex_color: str, alpha: float) -> str:
     return f"#{value}{max(0, min(255, round(alpha * 255))):02x}"
 
 
-_STYLESHEET_CACHE: dict[tuple[float, bool], str] = {}
+_STYLESHEET_CACHE: dict[tuple[float, bool, str], str] = {}
 
 
-def _stylesheet_cache_key(opacity: float, animations: bool) -> tuple[float, bool]:
-    return (round(opacity, 3), bool(animations))
+def _stylesheet_cache_key(
+    opacity: float, animations: bool, backdrop: str
+) -> tuple[float, bool, str]:
+    return (round(opacity, 3), bool(animations), backdrop)
 
 
 def _clear_stylesheet_cache() -> None:
     _STYLESHEET_CACHE.clear()
 
 
-def build_stylesheet(opacity: float = 0.86, animations: bool = True) -> str:
-    key = _stylesheet_cache_key(opacity, animations)
+def build_stylesheet(
+    opacity: float = 0.86,
+    animations: bool = True,
+    backdrop: str = "mica",
+) -> str:
+    key = _stylesheet_cache_key(opacity, animations, backdrop)
     cached = _STYLESHEET_CACHE.get(key)
     if cached is not None:
         return cached
     root_alpha = max(0.35, min(1.0, opacity))
-    root_bg = rgba(Colors.BG, root_alpha)
+    root_bg = rgba(Colors.BG, root_alpha) if backdrop == "solid" else "transparent"
     stylesheet = f"""
 * {{
     color: {Colors.TEXT_PRIMARY};
@@ -286,6 +293,9 @@ QWidget#Root {{
     background: {root_bg};
     border: 1px solid {Colors.BORDER};
     border-radius: 16px;
+}}
+QWidget#SettingsPanel {{
+    background: transparent;
 }}
 QFrame#Tile {{
     background-color: {Colors.TILE_BG};

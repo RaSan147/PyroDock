@@ -90,7 +90,7 @@ class Config(QObject):
 
     _VALID_THEMES = ("system", "dark", "light")
     _VALID_ACCENTS = ("blue", "violet", "emerald", "amber", "rose")
-    _VALID_BACKDROPS = ("hyperglass", "mica", "acrylic", "solid")
+    _VALID_BACKDROPS = ("hyperglass", "mica", "acrylic", "solid", "none")
     _VALID_PILL_ACTIONS = ("plugin", "all")
 
     def __init__(self, path: Path):
