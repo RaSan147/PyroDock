@@ -29,6 +29,17 @@ pub fn set_config_overrides(
     }
 }
 
+/// Update only the root_bg alpha in the override map so `color::ROOT_BG()`
+/// returns the correct value even before `apply_theme` has been called
+/// (e.g. first launch / restart before any appearance change).
+pub fn override_root_bg_alpha(alpha: f32) {
+    if let Ok(mut m) = COLOR_OVERRIDES.write() {
+        if let Some(bg) = m.get_mut("root_bg") {
+            bg.a = alpha;
+        }
+    }
+}
+
 fn color_override(key: &str, default: Rgba) -> Rgba {
     if let Ok(m) = COLOR_OVERRIDES.read() {
         if let Some(v) = m.get(key) {

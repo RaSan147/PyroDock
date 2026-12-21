@@ -723,11 +723,9 @@ impl DockView {
         }
         if let Some(bg) = colors.get_mut("root_bg") {
             let alpha = match backdrop_name.to_ascii_lowercase().as_str() {
-                "hyperglass" => (opacity_val * 0.15).clamp(0.04, 0.25),
-                "acrylic" => (opacity_val * 0.25).clamp(0.06, 0.38),
-                "mica" => (opacity_val * 0.30).clamp(0.08, 0.45),
                 "none" => 0.0,
-                _ => opacity_val.clamp(0.2, 1.0),
+                "solid" => opacity_val.clamp(0.2, 1.0),
+                _ => 0.86,  // glass modes: solid color + constant opacity, slider only affects solid
             };
             bg.a = alpha as f32;
         }
@@ -2075,12 +2073,11 @@ impl Render for DockView {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.86);
             root_bg.a = match backdrop_name.to_ascii_lowercase().as_str() {
-                "hyperglass" => (opacity_val * 0.15).clamp(0.04, 0.25),
-                "acrylic" => (opacity_val * 0.25).clamp(0.06, 0.38),
-                "mica" => (opacity_val * 0.30).clamp(0.08, 0.45),
                 "none" => 0.0,
-                _ => opacity_val.clamp(0.2, 1.0),
+                "solid" => opacity_val.clamp(0.2, 1.0),
+                _ => 0.86,  // glass modes: solid color + constant opacity
             } as f32;
+            theme::override_root_bg_alpha(root_bg.a);
         }
         let mut panel = div()
             .id("dock-panel")
