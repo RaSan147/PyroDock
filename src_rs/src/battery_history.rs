@@ -125,6 +125,7 @@ impl HistoryEntry {
         (eta, since, points)
     }
 
+    #[allow(dead_code)]
     fn last_known_percent(&self, now: i64, max_age: i64) -> Option<u8> {
         for (t, p) in self.samples.iter().rev() {
             let age = now - *t;
@@ -189,6 +190,7 @@ impl BatteryHistory {
         self.entries.get(key).map(|e| &e.samples)
     }
 
+    #[allow(dead_code)]
     pub fn last_known_percent(&self, key: &str, now: i64, max_age: i64) -> Option<u8> {
         self.entries.get(key).and_then(|e| e.last_known_percent(now, max_age))
     }

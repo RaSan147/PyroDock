@@ -43,6 +43,7 @@ impl DeviceKind {
         }
     }
 
+    #[allow(dead_code)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "mouse" => Some(DeviceKind::Mouse),
@@ -58,6 +59,7 @@ impl DeviceKind {
         }
     }
 
+    #[allow(dead_code)]
     pub fn cycle_user_kind(self) -> Self {
         match self {
             DeviceKind::Mouse => DeviceKind::Headset,
@@ -127,6 +129,7 @@ pub enum ChargeStatus {
     Full,
     Sleeping,
     Disconnected,
+    #[allow(dead_code)]
     Paused,
     Unknown,
 }
@@ -162,6 +165,7 @@ impl std::fmt::Display for ChargeStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatteryEta {
     Measured(u32),
+    #[allow(dead_code)]
     Estimated(u32),
 }
 
@@ -202,6 +206,7 @@ impl DeviceBattery {
         is_persistent_device_id(&self.id)
     }
 
+    #[allow(dead_code)]
     pub fn is_charging(&self) -> bool {
         matches!(self.status, ChargeStatus::Charging)
     }

@@ -44,6 +44,7 @@ const fn rgba_const(r: u8, g: u8, b: u8, a: u8) -> Rgba {
 }
 
 pub mod color {
+    #![allow(non_snake_case)]
     use super::*;
 
     pub fn TEXT_PRIMARY() -> Rgba {
@@ -146,6 +147,7 @@ pub mod radius {
 }
 
 pub mod font {
+    #![allow(non_snake_case)]
     use super::*;
 
     pub fn FAMILY() -> &'static str {

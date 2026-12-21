@@ -34,6 +34,7 @@ thread_local! {
     static POLL_STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
+#[allow(dead_code)]
 pub fn set_poll_stop(stop: Arc<AtomicBool>) {
     POLL_STOP.with(|slot| *slot.borrow_mut() = Some(stop));
 }
@@ -437,6 +438,7 @@ impl HidHandle {
         matches!(result, Ok((_, len)) if len == data.len())
     }
 
+    #[allow(dead_code)]
     pub fn read_event(&self, buf: &mut [u8], timeout_ms: u32) -> Option<usize> {
         match self.read_result(buf, timeout_ms) {
             Ok(len) => Some(len),

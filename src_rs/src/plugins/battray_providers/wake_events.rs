@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
 
+#[allow(dead_code)]
 pub fn supported(entry: &HidDeviceEntry) -> bool {
     match (
         entry.vid,
@@ -20,6 +21,7 @@ pub fn supported(entry: &HidDeviceEntry) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn status_event(entry: &HidDeviceEntry, data: &[u8]) -> Option<(u8, u8)> {
     if data.len() != usize::from(entry.input_len) {
         return None;
@@ -35,6 +37,7 @@ fn status_event(entry: &HidDeviceEntry, data: &[u8]) -> Option<(u8, u8)> {
     }
 }
 
+#[allow(dead_code)]
 struct Reader {
     stop: Arc<AtomicBool>,
     finished: JoinHandle<()>,
@@ -46,14 +49,17 @@ impl Drop for Reader {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Default)]
 pub struct Watchers {
     readers: HashMap<Vec<u16>, Reader>,
 }
 
+#[allow(dead_code)]
 type Notify = dyn Fn(&HidDeviceEntry) + Send + Sync;
 
 impl Watchers {
+    #[allow(dead_code)]
     pub fn reconcile(&mut self, inventory: Vec<HidDeviceEntry>, notify: Arc<Notify>) {
         self.readers.retain(|path, reader| {
             !reader.finished.is_finished() && inventory.iter().any(|dev| &dev.path == path)

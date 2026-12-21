@@ -25,6 +25,7 @@ fn next_sw_id() -> u8 {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReplyMatch {
     /// Reply to this request.
@@ -41,6 +42,7 @@ enum ReplyMatch {
 /// function/software-ID byte of its request. Matching only the function nibble
 /// would also accept notifications (software ID 0) and late replies to earlier
 /// requests, which can carry unrelated payload bytes.
+#[allow(dead_code)]
 fn classify_reply(
     resp: &[u8],
     n: usize,
@@ -465,6 +467,7 @@ fn is_direct_bluetooth_device(dev: &HidDeviceEntry) -> bool {
         || matches!(dev.pid, 0xB012..=0xB0FF | 0xB317..=0xB3FF)
 }
 
+#[allow(dead_code)]
 pub(super) fn bluetooth_slot_migrations(hid_devices: &[HidDeviceEntry]) -> Vec<(String, String)> {
     let physical_ids: HashSet<_> = select_logitech_collections(hid_devices)
         .into_iter()

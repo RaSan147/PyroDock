@@ -8,7 +8,9 @@ use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 const RAZER_VID: u16 = 0x1532;
 const VIPER_V3_PRO_USB: u16 = 0x00C0;
 const VIPER_V3_PRO_RECEIVER: u16 = 0x00C1;
+#[allow(dead_code)]
 const VIPER_USB_ID: &str = "razer:00c0@";
+#[allow(dead_code)]
 const VIPER_RECEIVER_ID: &str = "razer:00c1@";
 
 struct RazerSpec {
@@ -445,6 +447,7 @@ impl ViperV3ProIdentity {
         self.serials.retain(|id, _| present.contains(id));
     }
 
+    #[allow(dead_code)]
     pub(super) fn paused_usb(&self, device: &HidDeviceEntry, blocked: &HashSet<&str>) -> bool {
         if blocked.is_empty() || device.vid != RAZER_VID || device.pid != VIPER_V3_PRO_USB {
             return false;
@@ -480,6 +483,7 @@ impl ViperV3ProIdentity {
         serial.next_query = now + Duration::from_secs(if hash.is_some() { 300 } else { 60 });
     }
 
+    #[allow(dead_code)]
     pub(super) fn reconcile(&mut self, devices: &mut Vec<DeviceBattery>) -> Vec<(String, String)> {
         let wired = devices
             .iter()

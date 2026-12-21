@@ -169,6 +169,7 @@ fn deduplicate_by_name(devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
     by_key.into_values().collect()
 }
 
+#[allow(dead_code)]
 pub(crate) fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
     let mut legacy_ids = Vec::new();
     for dev in devices {
@@ -220,6 +221,7 @@ impl DevicePoller {
         }
     }
 
+    #[allow(dead_code)]
     pub fn poll_all(&mut self) -> Vec<DeviceBattery> {
         if poll_stopped() {
             return Vec::new();
