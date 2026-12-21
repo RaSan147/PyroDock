@@ -313,7 +313,7 @@ impl Plugin for DisplayPlugin {
             "display",
             "monitor_prev",
             "monitor_next",
-            widgets::detail_text(format!("Monitor: {name}"), color::TEXT_SECONDARY),
+            widgets::detail_text(format!("Monitor: {name}"), color::TEXT_SECONDARY()),
             // widgets::NavigationIcon::Text("‹"),
             // widgets::NavigationIcon::Text("›"),
             widgets::NavigationIcon::Svg("chevron-left"),
@@ -346,9 +346,9 @@ fn slider_row(
 ) -> AnyElement {
     let value_text = value.map(|v| v.to_string()).unwrap_or_else(|| "--".into());
     let text_color = if error.is_empty() {
-        color::TEXT_PRIMARY
+        color::TEXT_PRIMARY()
     } else {
-        color::DANGER
+        color::DANGER()
     };
     gpui::div()
         .flex()
@@ -358,7 +358,7 @@ fn slider_row(
             gpui::div()
                 .w(gpui::px(66.))
                 .text_size(gpui::px(10.))
-                .text_color(color::TEXT_SECONDARY)
+                .text_color(color::TEXT_SECONDARY())
                 .child(label),
         )
         .child(widgets::slider(cx, "display", control, value))

@@ -1,3 +1,5 @@
+pub mod battery;
+pub mod battray_providers;
 pub mod currency;
 pub mod display;
 pub mod gpu;
@@ -16,6 +18,7 @@ mod vpn_process;
 mod vpn_warp;
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use crate::config::Config;
@@ -30,6 +33,15 @@ pub fn all(
     obs_key_focus: FocusHandle,
 ) -> Vec<Box<dyn Plugin>> {
     let mut plugins: Vec<Box<dyn Plugin>> = vec![
+        Box::new(battery::BatteryPlugin::new(
+            runtime,
+            config
+                .borrow()
+                .path()
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join("battery_history.json"),
+        )),
         Box::new(vpn::VpnPlugin::new()),
         Box::new(gpu::GpuPlugin::new(config.clone())),
         Box::new(system::SystemPlugin::new()),

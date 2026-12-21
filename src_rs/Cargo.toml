@@ -38,10 +38,38 @@ windows = { version = "0.101", features = [
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_HiDpi",
   "Win32_System_LibraryLoader",
+  "Win32_Devices_Properties",
+  "Win32_System_SystemServices",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_IO",
+  "Win32_Devices_HumanInterfaceDevice",
+  "Win32_System_Services",
+  "Win32_Devices_Bluetooth",
+  "Win32_Storage",
+  "Win32_Storage_FileSystem",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Security",
+] }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Networking",
+  "Win32_Networking_WinSock",
+  "Win32_System_IO",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_XboxController",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_HumanInterfaceDevice",
+  "Win32_Devices_Bluetooth",
+  "Win32_Devices_Properties",
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
 ] }
 nvml-wrapper = "0.13"
 ddc-hi = "0.4.1"
-#windows-registry = "0.101"
 
 [profile.release]
 opt-level = 3

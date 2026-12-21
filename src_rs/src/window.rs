@@ -1095,18 +1095,18 @@ impl DockView {
                     .items_center()
                     .gap(px(4.))
                     .rounded(radius::PILL)
-                    .bg(color::PILL_BG)
+                    .bg(color::PILL_BG())
                     .border_1()
-                    .border_color(color::PILL_BORDER)
+                    .border_color(color::PILL_BORDER())
                     .cursor_pointer()
-                    .text_size(font::PILL_SIZE)
-                    .font_weight(font::PILL_WEIGHT)
-                    .font_family(font::PILL_FAMILY)
-                    .text_color(color::TEXT_PRIMARY)
+                    .text_size(font::PILL_SIZE())
+                    .font_weight(font::PILL_WEIGHT())
+                    .font_family(font::PILL_FAMILY())
+                    .text_color(color::TEXT_PRIMARY())
                     .hover(|style| {
                         style
-                            .bg(color::PILL_BG_HOVER)
-                            .border_color(color::PILL_BORDER_HOVER)
+                            .bg(color::PILL_BG_HOVER())
+                            .border_color(color::PILL_BORDER_HOVER())
                     })
                     .child(
                         svg()
@@ -1169,7 +1169,7 @@ impl DockView {
                 .id("header-subtext")
                 .text_size(px(10.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(color::TEXT_SECONDARY)
+                .text_color(color::TEXT_SECONDARY())
                 .child(summary.subtext.clone());
             if !value.is_empty() {
                 label = label.cursor_pointer().on_click(cx.listener(
@@ -1221,13 +1221,13 @@ impl DockView {
                         svg()
                             .path(icon_path("thermometer"))
                             .size(px(11.))
-                            .text_color(color::WARNING),
+                            .text_color(color::WARNING()),
                     )
                     .child(
                         div()
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color::TEXT_SECONDARY)
+                            .text_color(color::TEXT_SECONDARY())
                             .child(temperature.clone()),
                     ),
             );
@@ -1242,13 +1242,13 @@ impl DockView {
                         svg()
                             .path(icon_path("download"))
                             .size(px(11.))
-                            .text_color(color::SUCCESS),
+                            .text_color(color::SUCCESS()),
                     )
                     .child(
                         div()
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color::TEXT_SECONDARY)
+                            .text_color(color::TEXT_SECONDARY())
                             .child(down.clone()),
                     ),
             );
@@ -1261,13 +1261,13 @@ impl DockView {
                         svg()
                             .path(icon_path("upload"))
                             .size(px(11.))
-                            .text_color(color::ACCENT),
+                            .text_color(color::ACCENT()),
                     )
                     .child(
                         div()
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color::TEXT_SECONDARY)
+                            .text_color(color::TEXT_SECONDARY())
                             .child(up.clone()),
                     ),
             );
@@ -1278,7 +1278,7 @@ impl DockView {
                 .id("header-currency")
                 .text_size(px(10.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(color::TEXT_SECONDARY)
+                .text_color(color::TEXT_SECONDARY())
                 .child(summary.currency.clone());
             if !value.is_empty() {
                 label = label.cursor_pointer().on_click(cx.listener(
@@ -1297,16 +1297,16 @@ impl DockView {
             .items_center()
             .justify_center()
             .rounded(radius::BTN)
-            .bg(color::BTN_BG)
+            .bg(color::BTN_BG())
             .border_1()
-            .border_color(color::ACTION_BORDER)
+            .border_color(color::ACTION_BORDER())
             .cursor_pointer()
             .hover(|style| {
                 style
-                    .bg(color::BTN_BG_HOVER)
-                    .border_color(color::BTN_BORDER_HOVER)
+                    .bg(color::BTN_BG_HOVER())
+                    .border_color(color::BTN_BORDER_HOVER())
             })
-            .active(|style| style.bg(color::BTN_BG_PRESS))
+            .active(|style| style.bg(color::BTN_BG_PRESS()))
             .child(
                 svg()
                     .path(icon_path(if expanded {
@@ -1315,7 +1315,7 @@ impl DockView {
                         "chevron-down"
                     }))
                     .size(px(14.))
-                    .text_color(color::TEXT_SECONDARY),
+                    .text_color(color::TEXT_SECONDARY()),
             )
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
@@ -1328,8 +1328,8 @@ impl DockView {
                 div()
                     .flex()
                     .gap(px(2.5))
-                    .child(div().size(px(3.5)).rounded_full().bg(color::DOT))
-                    .child(div().size(px(3.5)).rounded_full().bg(color::DOT)),
+                    .child(div().size(px(3.5)).rounded_full().bg(color::DOT()))
+                    .child(div().size(px(3.5)).rounded_full().bg(color::DOT())),
             );
         }
         let grip = div()
@@ -1410,15 +1410,15 @@ impl DockView {
                         .min_w(px(0.))
                         .child(
                             div()
-                                .text_size(font::TITLE_SIZE)
-                                .font_weight(font::TITLE_WEIGHT)
-                                .text_color(color::TEXT_PRIMARY)
+                                .text_size(font::TITLE_SIZE())
+                                .font_weight(font::TITLE_WEIGHT())
+                                .text_color(color::TEXT_PRIMARY())
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(font::SUBTITLE_SIZE)
-                                .text_color(color::TEXT_SECONDARY)
+                                .text_size(font::SUBTITLE_SIZE())
+                                .text_color(color::TEXT_SECONDARY())
                                 .child(subtitle),
                         ),
                 );
@@ -1465,7 +1465,7 @@ impl DockView {
                         "resize"
                     }))
                     .size(px(14.))
-                    .text_color(color::TEXT_SECONDARY),
+                    .text_color(color::TEXT_SECONDARY()),
             );
         let settings = div()
             .id("dock-settings")
@@ -1475,13 +1475,13 @@ impl DockView {
             .justify_center()
             .rounded(radius::BTN)
             .cursor_pointer()
-            .hover(|style| style.bg(color::BTN_BG_HOVER))
-            .active(|style| style.bg(color::BTN_BG_PRESS))
+            .hover(|style| style.bg(color::BTN_BG_HOVER()))
+            .active(|style| style.bg(color::BTN_BG_PRESS()))
             .child(
                 svg()
                     .path(icon_path("settings"))
                     .size(px(14.))
-                    .text_color(color::TEXT_SECONDARY),
+                    .text_color(color::TEXT_SECONDARY()),
             )
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
@@ -1721,12 +1721,12 @@ impl Render for MenuView {
             .overflow_y_scroll()
             .p(px(4.))
             .rounded(radius::MENU)
-            .bg(color::MENU_BG)
+            .bg(color::MENU_BG())
             .border_1()
-            .border_color(color::MENU_BORDER)
+            .border_color(color::MENU_BORDER())
             .shadow_lg()
-            .font_family(font::FAMILY)
-            .text_color(color::TEXT_PRIMARY)
+            .font_family(font::FAMILY())
+            .text_color(color::TEXT_PRIMARY())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if !this.searchable {
@@ -1785,11 +1785,11 @@ impl Render for MenuView {
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .text_size(font::MENU_SIZE)
+                    .text_size(font::MENU_SIZE())
                     .text_color(if self.query.is_empty() {
-                        color::TEXT_MUTED
+                        color::TEXT_MUTED()
                     } else {
-                        color::TEXT_PRIMARY
+                        color::TEXT_PRIMARY()
                     })
                     .child(hint),
             );
@@ -1807,7 +1807,7 @@ impl Render for MenuView {
                         .h(px(1.))
                         .mx(px(8.))
                         .my(px(4.))
-                        .bg(color::MENU_SEPARATOR),
+                        .bg(color::MENU_SEPARATOR()),
                 );
                 continue;
             }
@@ -1818,11 +1818,11 @@ impl Render for MenuView {
                 .flex()
                 .items_center()
                 .rounded(radius::MENUITEM)
-                .text_size(font::MENU_SIZE)
+                .text_size(font::MENU_SIZE())
                 .text_color(if item.disabled {
-                    color::TEXT_MUTED
+                    color::TEXT_MUTED()
                 } else {
-                    color::TEXT_PRIMARY
+                    color::TEXT_PRIMARY()
                 })
                 .child(item.label.clone());
             if !item.disabled {
@@ -1830,7 +1830,7 @@ impl Render for MenuView {
                     let right_click_command = command.clone();
                     row = row
                         .cursor_pointer()
-                        .hover(|style| style.bg(color::MENU_ITEM_SELECTED))
+                        .hover(|style| style.bg(color::MENU_ITEM_SELECTED()))
                         .on_click(cx.listener(move |this, _event, window, cx| {
                             cx.stop_propagation();
                             this.activate(command.clone(), window, cx);
@@ -1906,10 +1906,10 @@ impl Render for DockView {
             .flex()
             .flex_col()
             .rounded(radius::ROOT)
-            .bg(color::ROOT_BG)
+            .bg(color::ROOT_BG())
             .overflow_hidden()
-            .font_family(font::FAMILY)
-            .text_color(color::TEXT_PRIMARY)
+            .font_family(font::FAMILY())
+            .text_color(color::TEXT_PRIMARY())
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

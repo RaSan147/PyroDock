@@ -505,15 +505,15 @@ impl Plugin for GpuPlugin {
             .collect();
         widgets::chart_panel(
             [
-                ("GPU", color::ACCENT),
-                ("VRAM", color::WARNING),
-                ("Temp °C", color::DANGER),
+                ("GPU", color::ACCENT()),
+                ("VRAM", color::WARNING()),
+                ("Temp °C", color::DANGER()),
             ],
             "0–100% / °C",
             vec![
-                widgets::ChartSeries::new(gpu_samples, color::ACCENT),
-                widgets::ChartSeries::new(vram_samples, color::WARNING),
-                widgets::ChartSeries::new(temperature_samples, color::DANGER),
+                widgets::ChartSeries::new(gpu_samples, color::ACCENT()),
+                widgets::ChartSeries::new(vram_samples, color::WARNING()),
+                widgets::ChartSeries::new(temperature_samples, color::DANGER()),
             ],
             52.0,
         )

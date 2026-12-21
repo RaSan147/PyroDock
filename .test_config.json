@@ -13,7 +13,8 @@
       "gpu": true,
       "system": true,
       "obs": true,
-      "display": true
+      "display": true,
+      "devices": true
     },
     "display": "78692035-3a04-52f3-a2bf-1133155ae828"
   }

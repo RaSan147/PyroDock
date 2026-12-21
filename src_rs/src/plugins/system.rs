@@ -241,20 +241,20 @@ impl Plugin for SystemPlugin {
             .flex_col()
             .gap(gpui::px(6.))
             .child(widgets::chart_panel(
-                [("CPU", color::ACCENT), ("RAM", color::WARNING)],
+                [("CPU", color::ACCENT()), ("RAM", color::WARNING())],
                 "0–100%",
                 vec![
-                    widgets::ChartSeries::new(cpu_samples, color::ACCENT),
-                    widgets::ChartSeries::new(ram_samples, color::WARNING),
+                    widgets::ChartSeries::new(cpu_samples, color::ACCENT()),
+                    widgets::ChartSeries::new(ram_samples, color::WARNING()),
                 ],
                 52.0,
             ))
             .child(widgets::chart_panel(
-                [("DOWN", color::SUCCESS), ("UP", color::ACCENT)],
+                [("DOWN", color::SUCCESS()), ("UP", color::ACCENT())],
                 format!("max {}", format_rate(scale)),
                 vec![
-                    widgets::ChartSeries::new(down_samples, color::SUCCESS),
-                    widgets::ChartSeries::new(up_samples, color::ACCENT),
+                    widgets::ChartSeries::new(down_samples, color::SUCCESS()),
+                    widgets::ChartSeries::new(up_samples, color::ACCENT()),
                 ],
                 52.0,
             ))

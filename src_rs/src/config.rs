@@ -39,6 +39,10 @@ impl Config {
         Some(node)
     }
 
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
     pub fn get(&self, keys: &[&str]) -> Option<&Value> {
         self.get_path(keys)
     }
@@ -84,4 +88,10 @@ impl Config {
         self.dirty = false;
         Ok(())
     }
+}
+
+/// Returns the active config path. Providers that keep sidecar files
+/// (for example `custom-devices.ini`) place them next to this file.
+pub fn config_path() -> Option<PathBuf> {
+    Some(Config::default_path())
 }

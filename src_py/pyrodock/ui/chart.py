@@ -6,9 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
-
 
 Sample = tuple[float, float]
 HISTORY_LENGTH = 120
@@ -68,6 +67,13 @@ class HistoryChart(QWidget):
         self._sample_interval = sample_interval
         self.setFixedHeight(68)
         self.setAccessibleName("Usage history chart")
+        self.setMouseTracking(True)
+        self._mono_ref = 0.0
+        self._wall_ref = 0.0
+        self._hover_x: float | None = None
+        self._hover_series: GraphSeries | None = None
+        self._hover_value = 0.0
+        self._hover_wall = 0.0
 
         self._animation_timer = QTimer(self)
         self._animation_timer.timeout.connect(self.update)
@@ -99,6 +105,9 @@ class HistoryChart(QWidget):
                 GraphSeries(definition.label, definition.color, tuple(points))
             )
         self._series = tuple(updated)
+        if updated and updated[0].samples:
+            self._mono_ref = float(updated[0].samples[-1][0])
+            self._wall_ref = time.time()
         self.update()
 
     def set_scale_label(self, label: str) -> None:
@@ -141,6 +150,14 @@ class HistoryChart(QWidget):
                 display_time,
                 self._history_len,
                 self._sample_interval,
+            )
+
+        if self._hover_x is not None and self._hover_series is not None:
+            self._draw_hover(
+                painter,
+                plot,
+                display_time,
+                font_metrics,
             )
 
     @staticmethod
@@ -189,6 +206,110 @@ class HistoryChart(QWidget):
         else:
             path.moveTo(endpoint)
 
-        painter.setPen(QPen(QColor(series.color), 1.5))
+        painter.setPen(QPen(QColor(series.color), 2.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+
+    def _draw_hover(
+        self,
+        painter: QPainter,
+        plot: QRectF,
+        display_time: float,
+        font_metrics,
+    ) -> None:
+        x = self._hover_x
+        series = self._hover_series
+        value = self._hover_value
+        wall = self._hover_wall
+
+        painter.setPen(QPen(QColor(series.color), 1.0))
+        painter.drawLine(
+            QPointF(x, plot.top()), QPointF(x, plot.bottom())
+        )
+
+        point_y = (
+            plot.bottom()
+            - plot.height() * max(0.0, min(100.0, value)) / 100.0
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(series.color))
+        painter.drawEllipse(QRectF(x - 3.5, point_y - 3.5, 7.0, 7.0))
+
+        label = (
+            time.strftime("%H:%M", time.localtime(wall)) if wall else f"{value:.0f}s"
+        )
+        text = f"{series.label}: {value:.0f}% · {label}"
+        text_width = font_metrics.horizontalAdvance(text) + 14
+        text_height = 18
+        tx = x - text_width / 2.0
+        if tx < 2:
+            tx = 2.0
+        elif tx + text_width > self.width() - 2:
+            tx = self.width() - 2 - text_width
+        ty = plot.top() - text_height - 6
+        if ty < 2:
+            ty = plot.bottom() + 6
+
+        painter.setPen(QPen(QColor(255, 255, 255, 60), 1))
+        painter.setBrush(QColor(18, 21, 28, 230))
+        painter.drawRoundedRect(
+            QRectF(tx, ty, text_width, text_height), 5.0, 5.0
+        )
+        painter.setPen(QColor(series.color))
+        bold = QFont()
+        bold.setBold(True)
+        painter.setFont(bold)
+        painter.drawText(
+            QRectF(tx + 7, ty, text_width - 14, text_height),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            text,
+        )
+        painter.setFont(QFont())
+
+    def _sample_at_x(self, x: float):
+        if not self._series:
+            return None
+        plot = QRectF(self.rect()).adjusted(2, 14, -3, -2)
+        now = time.monotonic()
+        display_time = now - self._sample_interval
+        span = (self._history_len - 1) * self._sample_interval
+        start_time = display_time - span
+        width = plot.width()
+        if width <= 0:
+            return None
+        target = start_time + (x - plot.left()) / width * span
+        best = None
+        for series in self._series:
+            samples = series.samples
+            if not samples:
+                continue
+            idx = min(range(len(samples)), key=lambda i: abs(samples[i][0] - target))
+            ts, value = samples[idx]
+            dist = abs(ts - target)
+            if best is None or dist < best[0]:
+                best = (dist, series, ts, value)
+        if best is None:
+            return None
+        _, series, ts, value = best
+        wall = self._wall_ref + (ts - self._mono_ref) if self._mono_ref else 0.0
+        return series, ts, value, wall
+
+    def mouseMoveEvent(self, event) -> None:
+        hit = self._sample_at_x(event.position().x())
+        if hit is None:
+            self._hover_x = None
+            self._hover_series = None
+            self.update()
+            return
+        series, _ts, value, wall = hit
+        self._hover_x = event.position().x()
+        self._hover_series = series
+        self._hover_value = value
+        self._hover_wall = wall
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        self._hover_x = None
+        self._hover_series = None
+        self.update()
+        super().leaveEvent(event)

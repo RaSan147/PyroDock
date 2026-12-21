@@ -1,0 +1,15 @@
+diff --git a/src_rs/src/plugins/battray_providers/bluetooth.rs b/src_rs/src/plugins/battray_providers/bluetooth.rs
+index 7124529..e31aef7 100644
+--- a/src_rs/src/plugins/battray_providers/bluetooth.rs
++++ b/src_rs/src/plugins/battray_providers/bluetooth.rs
+@@ -611,7 +611,9 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
+             g.connected = true;
+         }
+ 
+-        if !g.connected && !g.explicitly_disconnected {
++        // Only include Bluetooth devices that are presently connected. A device that was
++        // paired or disconnected earlier has no place in the list.
++        if !g.connected {
+             continue;
+         }
+ 

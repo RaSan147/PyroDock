@@ -328,9 +328,9 @@ impl Plugin for ObsPlugin {
                 icon: if mic.muted { "mic-off" } else { "mic" },
                 tooltip: if mic.muted { "Unmute mic" } else { "Mute mic" }.into(),
                 color: if mic.muted {
-                    color::DANGER
+                    color::DANGER()
                 } else {
-                    color::TEXT_SECONDARY
+                    color::TEXT_SECONDARY()
                 },
             });
         }
@@ -344,9 +344,9 @@ impl Plugin for ObsPlugin {
             }
             .into(),
             color: if state.recording {
-                color::TEXT_PRIMARY
+                color::TEXT_PRIMARY()
             } else {
-                color::DANGER
+                color::DANGER()
             },
         });
         Header {

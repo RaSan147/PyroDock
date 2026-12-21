@@ -252,4 +252,54 @@ def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIc
             p.setBrush(QColor(color))
             p.drawEllipse(QRectF(4.5 * m, 4.5 * m, 7.0 * m, 7.0 * m))
 
+        elif name == "battery":
+            p.drawRoundedRect(QRectF(3.0 * m, 4.0 * m, 8.0 * m, 8.0 * m), 1.0 * m, 1.0 * m)
+            p.drawRect(QRectF(11.0 * m, 6.0 * m, 2.0 * m, 5.0 * m))
+            p.drawLine(QPointF(5.0 * m, 5.5 * m), QPointF(5.0 * m, 10.5 * m))
+            p.drawLine(QPointF(7.0 * m, 5.5 * m), QPointF(7.0 * m, 10.5 * m))
+            p.drawLine(QPointF(9.0 * m, 5.5 * m), QPointF(9.0 * m, 10.5 * m))
+
+        elif name == "mouse":
+            p.drawEllipse(QRectF(3.0 * m, 5.0 * m, 10.0 * m, 8.0 * m))
+            p.drawLine(QPointF(8.0 * m, 5.0 * m), QPointF(11.0 * m, 2.0 * m))
+
+        elif name == "keyboard":
+            p.drawRoundedRect(QRectF(3.0 * m, 4.0 * m, 10.0 * m, 8.0 * m), 0.8 * m, 0.8 * m)
+            p.drawLine(QPointF(5.0 * m, 6.0 * m), QPointF(7.0 * m, 6.0 * m))
+            p.drawLine(QPointF(5.0 * m, 8.0 * m), QPointF(9.0 * m, 8.0 * m))
+
+        elif name == "headset":
+            p.drawArc(QRectF(3.0 * m, 2.0 * m, 10.0 * m, 8.0 * m), 180 * 16, 180 * 16)
+            p.drawEllipse(QRectF(2.0 * m, 7.0 * m, 4.0 * m, 4.0 * m))
+            p.drawEllipse(QRectF(10.0 * m, 7.0 * m, 4.0 * m, 4.0 * m))
+
+        elif name == "gamepad":
+            p.drawRoundedRect(QRectF(3.0 * m, 3.0 * m, 10.0 * m, 8.0 * m), 1.5 * m, 1.5 * m)
+            p.drawEllipse(QRectF(5.5 * m, 5.0 * m, 2.5 * m, 2.5 * m))
+            p.drawEllipse(QRectF(8.0 * m, 5.0 * m, 2.5 * m, 2.5 * m))
+
+        elif name == "speaker":
+            p.drawRoundedRect(QRectF(3.0 * m, 4.0 * m, 10.0 * m, 8.0 * m), 1.0 * m, 1.0 * m)
+            p.drawEllipse(QRectF(7.0 * m, 7.0 * m, 2.0 * m, 2.0 * m))
+            p.drawArc(QRectF(11.0 * m, 5.0 * m, 4.0 * m, 6.0 * m), -60 * 16, 120 * 16)
+
+        elif name == "phone":
+            p.drawRoundedRect(QRectF(5.0 * m, 2.0 * m, 6.0 * m, 12.0 * m), 1.0 * m, 1.0 * m)
+            p.drawRect(QRectF(6.5 * m, 4.0 * m, 3.0 * m, 1.5 * m))
+
+        elif name == "bluetooth":
+            p.drawLine(QPointF(5.0 * m, 4.0 * m), QPointF(5.0 * m, 12.0 * m))
+            p.drawLine(QPointF(5.0 * m, 4.0 * m), QPointF(9.0 * m, 7.0 * m))
+            p.drawLine(QPointF(5.0 * m, 12.0 * m), QPointF(9.0 * m, 9.0 * m))
+
+        elif name == "usb":
+            p.drawEllipse(QRectF(7.0 * m, 11.0 * m, 2.0 * m, 2.0 * m))
+            p.drawLine(QPointF(8.0 * m, 11.0 * m), QPointF(8.0 * m, 4.0 * m))
+            p.drawLine(QPointF(8.0 * m, 6.0 * m), QPointF(4.0 * m, 8.5 * m))
+            p.drawLine(QPointF(8.0 * m, 6.0 * m), QPointF(12.0 * m, 8.5 * m))
+
+        elif name == "plug":
+            p.drawRoundedRect(QRectF(6.0 * m, 2.0 * m, 4.0 * m, 6.0 * m), 0.8 * m, 0.8 * m)
+            p.drawRect(QRectF(5.0 * m, 8.0 * m, 6.0 * m, 3.0 * m))
+
     return QIcon(_make_pixmap(size, draw))
