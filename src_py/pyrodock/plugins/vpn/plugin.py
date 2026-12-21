@@ -303,6 +303,8 @@ class VpnPlugin(Plugin):
             try:
                 status = self._controller.get_status()
                 self._status_ready.emit(status)
+            except RuntimeError:
+                pass
             except Exception:
                 log.exception("VPN poll failed")
             finally:

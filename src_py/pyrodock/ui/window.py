@@ -9,7 +9,13 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QContextMenuEvent, QGuiApplication
+from PySide6.QtGui import (
+    QColor,
+    QContextMenuEvent,
+    QGuiApplication,
+    QPainter,
+    QPainterPath,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -84,7 +90,11 @@ class DockWindow(QWidget):
             self._config.get("app", "pill_action", default="plugin")
         )
         apply_theme_colors(theme, accent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        # Keep WA_TranslucentBackground enabled once for the lifetime of the
+        # window so switching backdrop modes never recreates/glitches the
+        # native surface. paintEvent fills the rounded rect with >=1 alpha so
+        # no interior pixel is click-through.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setStyleSheet(
             build_stylesheet(self._opacity, self._animations, self._backdrop)
         )
@@ -133,7 +143,7 @@ class DockWindow(QWidget):
 
         self._footer = QWidget()
         footer = QHBoxLayout(self._footer)
-        footer.setContentsMargins(0, 0, 5, 2)
+        footer.setContentsMargins(8, 0, 5, 2)
         self._settings_button = ActionButton("settings", "Settings", self)
         self._settings_button.clicked.connect(self.open_settings)
         footer.addWidget(self._settings_button)
@@ -349,16 +359,19 @@ class DockWindow(QWidget):
         self._backdrop = str(
             backdrop or self._config.get("app", "backdrop", default="mica")
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         apply_theme_colors(theme, accent)
         self.setStyleSheet(
             build_stylesheet(self._opacity, self._animations, self._backdrop)
         )
         self._apply_backdrop()
         self._retheme_all()
+        self.update()
 
     def _retheme_all(self) -> None:
         self._header.retheme()
+        self._settings_button.set_icon(
+            self._settings_button._icon_name, Colors.TEXT_SECONDARY
+        )
         for tile in self._tiles:
             tile.retheme()
         for plugin in self._plugins:
@@ -549,8 +562,41 @@ class DockWindow(QWidget):
         super().closeEvent(event)
         QApplication.quit()
 
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.rect().adjusted(0, 0, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 8.0, 8.0)
+
+        bg = QColor(Colors.BG)
+        if self._backdrop == "none":
+            alpha = 1.0
+        elif self._backdrop == "solid":
+            alpha = max(0.35, min(1.0, self._opacity))
+        elif self._backdrop == "hyperglass":
+            t = max(0.0, min(1.0, (self._opacity - 0.65) / 0.35))
+            alpha = 0.04 + t * 0.42
+        else:
+            alpha = max(0.28, min(0.90, self._opacity * 0.62))
+        bg.setAlphaF(alpha)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg)
+        painter.drawPath(path)
+
+        border = QColor(255, 255, 255, 24) if Colors.BG.lower() != "#eef1f6" else QColor(15, 23, 42, 24)
+        painter.setPen(border)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.end()
+
     def _apply_backdrop(self) -> None:
-        tint_alpha = max(0.18, min(1.0, self._opacity * 0.65))
+        if self._backdrop == "hyperglass":
+            t = max(0.0, min(1.0, (self._opacity - 0.65) / 0.35))
+            tint_alpha = 0.06 + t * 0.44
+        else:
+            tint_alpha = max(0.18, min(1.0, self._opacity * 0.65))
         tint = bg_with_alpha(Colors.BG, tint_alpha)
         style = apply_backdrop(self, style=self._backdrop, acrylic_tint=tint)
         log.debug("backdrop=%s", style)

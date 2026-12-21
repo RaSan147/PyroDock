@@ -124,7 +124,7 @@ class ToggleSwitch(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setChecked(checked)
-        self.setFixedSize(38, 22)
+        self.setFixedSize(36, 20)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self._hover = False
@@ -173,7 +173,8 @@ class ToggleSwitch(QAbstractButton):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        track = QRectF(0.5, 5.5, 37.0, 15.0)
+        track = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        radius = track.height() / 2.0
         if self.isChecked():
             track_color = QColor(Colors.ACCENT)
         elif self._hover:
@@ -182,16 +183,18 @@ class ToggleSwitch(QAbstractButton):
             track_color = QColor(Colors.BORDER_STRONG)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(track_color)
-        painter.drawRoundedRect(track, 7.5, 7.5)
+        painter.drawRoundedRect(track, radius, radius)
 
-        knob_x = 3.0 + self._progress * (track.width() - 17.0)
-        knob = QRectF(knob_x, 3.0, 17.0, 17.0)
+        pad = 3.0
+        knob_size = self.height() - pad * 2.0
+        knob_x = pad + self._progress * (self.width() - knob_size - pad * 2.0)
+        knob = QRectF(knob_x, pad, knob_size, knob_size)
         painter.setBrush(QColor("#ffffff"))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(knob, 8.5, 8.5)
+        painter.drawEllipse(knob)
         if not self.isEnabled():
             painter.setBrush(QColor(255, 255, 255, 120))
-            painter.drawRoundedRect(knob, 8.5, 8.5)
+            painter.drawEllipse(knob)
 
 
 class DragLabel(QLabel):
@@ -251,7 +254,9 @@ class ResizeHandle(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(QColor(255, 255, 255, 110))
+        grip_color = QColor(Colors.TEXT_SECONDARY)
+        grip_color.setAlpha(150)
+        pen = QPen(grip_color)
         pen.setWidthF(1.5)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
@@ -598,7 +603,9 @@ class DragGrip(DragLabel):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 75))
+        dot_color = QColor(Colors.TEXT_SECONDARY)
+        dot_color.setAlpha(140)
+        p.setBrush(dot_color)
         cx = self.width() / 2.0
         cy = self.height() / 2.0
         for dx in (-2.5, 2.5):
@@ -645,7 +652,7 @@ class Header(QWidget):
         self._ip_control.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ip_control.setStyleSheet(
             "QPushButton { background: transparent; border: none; border-radius: 8px; }"
-            "QPushButton:hover { background: rgba(255,255,255,0.18); }"
+            f"QPushButton:hover {{ background: {Colors.TILE_BG_HOVER}; }}"
         )
         self._ip_control.setIconSize(QSize(12, 12))
         self._ip_control.hide()
@@ -660,13 +667,13 @@ class Header(QWidget):
         self._rate_items: list[tuple[QLabel, str, str]] = []
 
         self._temperature_group, self._temperature_value = self._make_header_rate(
-            details_layout, "thermometer", Colors.WARNING, "GPU temperature"
+            details_layout, "thermometer", "warning", "GPU temperature"
         )
         self._down_group, self._down_rate = self._make_header_rate(
-            details_layout, "download", Colors.SUCCESS, "Download"
+            details_layout, "download", "success", "Download"
         )
         self._up_group, self._up_rate = self._make_header_rate(
-            details_layout, "upload", Colors.ACCENT, "Upload"
+            details_layout, "upload", "accent", "Upload"
         )
 
         self._currency_label = CopyableLabel()
@@ -752,17 +759,18 @@ class Header(QWidget):
         )
 
     def _make_header_rate(
-        self, layout: QHBoxLayout, icon: str, color: str, label: str
+        self, layout: QHBoxLayout, icon: str, color_role: str, label: str
     ) -> tuple[QWidget, QLabel]:
         group = QWidget(self._details)
         group_layout = QHBoxLayout(group)
         group_layout.setContentsMargins(0, 0, 0, 0)
         group_layout.setSpacing(4)
         icon_label = QLabel(group)
-        icon_label.setPixmap(get_icon(icon, color, 11).pixmap(11, 11))
+        icon_color = Colors.STATUS.get(color_role, Colors.TEXT_SECONDARY)
+        icon_label.setPixmap(get_icon(icon, icon_color, 11).pixmap(11, 11))
         icon_label.setFixedSize(11, 11)
         icon_label.setAccessibleName(label)
-        self._rate_items.append((icon_label, icon, color))
+        self._rate_items.append((icon_label, icon, color_role))
         rate_label = QLabel("--", group)
         rate_label.setObjectName("TileSubtitle")
         rate_label.setStyleSheet(
@@ -780,12 +788,14 @@ class Header(QWidget):
         self._chevron.setIcon(get_icon(name, Colors.TEXT_SECONDARY, size))
 
     def retheme(self) -> None:
-        self._ip_label.setStyleSheet(
+        rate_style = (
             f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
         )
-        self._currency_label.setStyleSheet(
-            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
-        )
+        self._ip_label.setStyleSheet(rate_style)
+        self._currency_label.setStyleSheet(rate_style)
+        self._temperature_value.setStyleSheet(rate_style)
+        self._down_rate.setStyleSheet(rate_style)
+        self._up_rate.setStyleSheet(rate_style)
         self._ip_control.setStyleSheet(
             "QPushButton { background: transparent; border: none; border-radius: 8px; }"
             f"QPushButton:hover {{ background: {Colors.TILE_BG_HOVER}; }}"
@@ -794,8 +804,9 @@ class Header(QWidget):
             self._ip_control.setIcon(
                 get_icon(self._ip_icon_name, Colors.TEXT_SECONDARY, 12)
             )
-        for icon_label, icon, color in self._rate_items:
-            icon_label.setPixmap(get_icon(icon, color, 11).pixmap(11, 11))
+        for icon_label, icon, color_role in self._rate_items:
+            icon_color = Colors.STATUS.get(color_role, Colors.TEXT_SECONDARY)
+            icon_label.setPixmap(get_icon(icon, icon_color, 11).pixmap(11, 11))
         self._chevron.setIcon(
             get_icon(self._chevron_icon_name, Colors.TEXT_SECONDARY, 15)
         )

@@ -56,13 +56,11 @@ class RunConfigPathTests(unittest.TestCase):
 
                         self.assertEqual(run(), 0)
 
-                app_class.assert_called_once_with(
-                    appdata / "PyroDock" / "config.py.json"
-                )
+                app_class.assert_called_once_with(Path("config.py.json"))
             finally:
                 os.chdir(old_cwd)
 
-    def test_no_cwd_config_uses_appdata(self):
+    def test_no_cwd_config_uses_standard_path(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             old_cwd = os.getcwd()
             os.chdir(temp_dir)
@@ -78,9 +76,7 @@ class RunConfigPathTests(unittest.TestCase):
 
                         self.assertEqual(run(), 0)
 
-                app_class.assert_called_once_with(
-                    appdata / "PyroDock" / "config.py.json"
-                )
+                app_class.assert_called_once_with(Path("config.py.json"))
             finally:
                 os.chdir(old_cwd)
 

@@ -32,13 +32,13 @@ THEMES: dict[str, Theme] = {
         name="dark",
         label="Dark",
         dark=True,
-        bg="#0e1016",
-        surface="#12151c",
-        surface_alt="#14171f",
-        surface_hover="#222a36",
-        text="#f1f3f7",
-        text_secondary="#9aa3b2",
-        text_muted="#5e6778",
+        bg="#0f0f0f",
+        surface="#141414",
+        surface_alt="#171717",
+        surface_hover="#242424",
+        text="#f2f2f2",
+        text_secondary="#a3a3a3",
+        text_muted="#6b6b6b",
         border="rgba(255, 255, 255, 0.09)",
         border_strong="rgba(255, 255, 255, 0.16)",
     ),
@@ -51,8 +51,8 @@ THEMES: dict[str, Theme] = {
         surface_alt="#f3f5f9",
         surface_hover="#e8ecf3",
         text="#141821",
-        text_secondary="#4b5563",
-        text_muted="#7a8291",
+        text_secondary="#374151",
+        text_muted="#5b6472",
         border="rgba(15, 23, 42, 0.09)",
         border_strong="rgba(15, 23, 42, 0.16)",
     ),
@@ -190,9 +190,9 @@ def _palette(theme: Theme, accent_hex: str) -> dict[str, object]:
 
 
 class Colors:
-    TEXT_PRIMARY = "#f1f3f7"
-    TEXT_SECONDARY = "#9aa3b2"
-    TEXT_MUTED = "#5e6778"
+    TEXT_PRIMARY = "#f2f2f2"
+    TEXT_SECONDARY = "#a3a3a3"
+    TEXT_MUTED = "#6b6b6b"
 
     SUCCESS = "#34d399"
     WARNING = "#fbbf24"
@@ -202,10 +202,10 @@ class Colors:
     ACCENT_SOFT = "rgba(96, 165, 250, 0.16)"
     ON_ACCENT = "#ffffff"
 
-    BG = "#0e1016"
-    SURFACE = "#12151c"
-    SURFACE_ALT = "#14171f"
-    SURFACE_HOVER = "#222a36"
+    BG = "#0f0f0f"
+    SURFACE = "#141414"
+    SURFACE_ALT = "#171717"
+    SURFACE_HOVER = "#242424"
     BORDER = "rgba(255, 255, 255, 0.09)"
     BORDER_STRONG = "rgba(255, 255, 255, 0.16)"
 
@@ -217,18 +217,18 @@ class Colors:
     ICON_BG = "rgba(255, 255, 255, 0.055)"
     ICON_BORDER = "rgba(255, 255, 255, 0.09)"
 
-    DIALOG_BG = "#12151c"
+    DIALOG_BG = "#141414"
     DIALOG_BORDER = "rgba(255, 255, 255, 0.16)"
     INPUT_BG = "rgba(255, 255, 255, 0.05)"
     INPUT_BORDER = "rgba(255, 255, 255, 0.12)"
     INPUT_BG_FOCUS = "rgba(255, 255, 255, 0.08)"
-    MENU_BG = "#14171f"
+    MENU_BG = "#171717"
     LIST_BG = "rgba(255, 255, 255, 0.025)"
     SCROLLBAR = "rgba(255, 255, 255, 0.18)"
     SCROLLBAR_HOVER = "rgba(255, 255, 255, 0.34)"
     DIVIDER = "rgba(255, 255, 255, 0.09)"
     GRID = "rgba(255, 255, 255, 0.10)"
-    POPUP_BG = "#14171f"
+    POPUP_BG = "#171717"
     POPUP_BORDER = "rgba(255, 255, 255, 0.16)"
 
     STATUS = {
@@ -282,7 +282,12 @@ def build_stylesheet(
     if cached is not None:
         return cached
     root_alpha = max(0.35, min(1.0, opacity))
-    root_bg = rgba(Colors.BG, root_alpha) if backdrop == "solid" else "transparent"
+    if backdrop == "none":
+        root_bg = Colors.BG
+    elif backdrop == "solid":
+        root_bg = rgba(Colors.BG, root_alpha)
+    else:
+        root_bg = rgba(Colors.BG, max(0.75, root_alpha))
     stylesheet = f"""
 * {{
     color: {Colors.TEXT_PRIMARY};
@@ -290,9 +295,8 @@ def build_stylesheet(
     selection-background-color: {Colors.ACCENT_SOFT};
 }}
 QWidget#Root {{
-    background: {root_bg};
-    border: 1px solid {Colors.BORDER};
-    border-radius: 16px;
+    background: transparent;
+    border: none;
 }}
 QWidget#SettingsPanel {{
     background: transparent;

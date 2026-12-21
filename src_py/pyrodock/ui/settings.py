@@ -85,6 +85,7 @@ class SettingRow(QWidget):
         layout.addWidget(
             self._widget, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
+        self.changed.connect(self._on_change)
 
     def _emit(self, value: object, immediate: bool) -> None:
         self.changed.emit(self._field.key, value, immediate)
@@ -441,6 +442,16 @@ class SettingsPanel(QWidget):
         for row in self._all_rows:
             row.set_visible(row.matches_query(query))
 
+    def _wrap_scroll(self, content: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setObjectName("SettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content.setObjectName("SettingsContent")
+        scroll.setWidget(content)
+        return scroll
+
     def _build_general_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -512,7 +523,7 @@ class SettingsPanel(QWidget):
         card_layout.addStretch(1)
         layout.addWidget(card)
         layout.addStretch(1)
-        return page
+        return self._wrap_scroll(page)
 
     def _build_appearance_page(self) -> QWidget:
         page = QWidget()
@@ -584,7 +595,7 @@ class SettingsPanel(QWidget):
         card_layout.addStretch(1)
         layout.addWidget(card)
         layout.addStretch(1)
-        return page
+        return self._wrap_scroll(page)
 
     def _build_plugins_page(self) -> QWidget:
         page = QWidget()
@@ -600,7 +611,7 @@ class SettingsPanel(QWidget):
         body.setSpacing(12)
 
         left = QWidget()
-        left.setFixedWidth(210)
+        left.setFixedWidth(168)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         self._plugin_list = QListWidget()
@@ -719,16 +730,29 @@ class SettingsPanel(QWidget):
             self._window.set_pill_action(str(value))
         self._config.save()
 
+    def _make_message_box(
+        self,
+        icon: QMessageBox.Icon,
+        title: str,
+        text: str,
+        buttons: QMessageBox.StandardButton = QMessageBox.StandardButton.Ok,
+        default: QMessageBox.StandardButton = QMessageBox.StandardButton.NoButton,
+    ) -> QMessageBox:
+        box = QMessageBox(icon, title, text, buttons, self)
+        box.setDefaultButton(default)
+        box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        return box
+
     def _reset_all(self) -> None:
-        reply = QMessageBox.question(
-            self,
+        box = self._make_message_box(
+            QMessageBox.Icon.Question,
             "Reset all settings",
             "Reset all global and plugin settings to their defaults?\n"
             "This cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if reply != QMessageBox.StandardButton.Yes:
+        if box.exec() != QMessageBox.StandardButton.Yes:
             return
         defaults = {
             "animations": True,
@@ -776,7 +800,9 @@ class SettingsPanel(QWidget):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(data)
         except Exception as exc:
-            QMessageBox.warning(self, "Export failed", str(exc))
+            self._make_message_box(
+                QMessageBox.Icon.Warning, "Export failed", str(exc)
+            ).exec()
 
     def _import_config(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -796,6 +822,12 @@ class SettingsPanel(QWidget):
             self._config._dirty = True
             self._config.flush()
             self._refresh_rows()
-            QMessageBox.information(self, "Import complete", "Configuration imported successfully.")
+            self._make_message_box(
+                QMessageBox.Icon.Information,
+                "Import complete",
+                "Configuration imported successfully.",
+            ).exec()
         except Exception as exc:
-            QMessageBox.warning(self, "Import failed", str(exc))
+            self._make_message_box(
+                QMessageBox.Icon.Warning, "Import failed", str(exc)
+            ).exec()

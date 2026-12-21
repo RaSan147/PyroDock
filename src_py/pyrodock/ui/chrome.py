@@ -68,6 +68,8 @@ def apply_backdrop(widget, style: str = "auto", acrylic_tint: str = "1e1e1ecc") 
         style = "mica" if _win_build() >= 22621 else "acrylic"
 
     hwnd = _hwnd(widget)
+    # Keep native Windows 11 rounded corners across all backdrop modes.
+    _set_dwm_attr(hwnd, 33, 2)
 
     if style == "none":
         _clear_acrylic(hwnd)
@@ -78,7 +80,6 @@ def apply_backdrop(widget, style: str = "auto", acrylic_tint: str = "1e1e1ecc") 
         _clear_acrylic(hwnd)
         _set_dwm_attr(hwnd, 20, 1)
         _set_dwm_attr(hwnd, 38, 2)
-        _set_dwm_attr(hwnd, 33, 2)
         return "mica"
 
     if style == "solid":

@@ -62,7 +62,7 @@ def _gear_pixmap(color: str, size: int) -> QPixmap:
 def get_icon(name: str, color: str = Colors.TEXT_PRIMARY, size: int = 16) -> QIcon:
     """Return a crisp, HiDPI-ready vector QIcon."""
 
-    if name == "gear":
+    if name in ("gear", "settings"):
         return QIcon(_gear_pixmap(color, size))
 
     def draw(p: QPainter, s: float) -> None:
