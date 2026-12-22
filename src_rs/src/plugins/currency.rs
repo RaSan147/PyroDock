@@ -5,7 +5,9 @@ use std::thread;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent};
+use gpui::{AnyElement, App, ClipboardItem, Context, Entity, Window};
+use gpui_component::input::{InputEvent, InputState};
+use std::sync::atomic::{AtomicU64, Ordering};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::Value;
 
@@ -35,11 +37,16 @@ struct CurrencyState {
 pub struct CurrencyPlugin {
     config: Rc<std::cell::RefCell<Config>>,
     state: Arc<Mutex<CurrencyState>>,
-    amount: widgets::TextInput,
+    amount: Entity<InputState>,
+    refresh_minutes: Arc<AtomicU64>,
 }
 
 impl CurrencyPlugin {
-    pub fn new(config: Rc<std::cell::RefCell<Config>>, focus_handle: FocusHandle) -> Self {
+    pub fn new(
+        config: Rc<std::cell::RefCell<Config>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         let (from, to, amount) = {
             let config = config.borrow();
             (
@@ -55,24 +62,38 @@ impl CurrencyPlugin {
             ..Default::default()
         }));
         let amount_text = amount.map(format_amount_plain).unwrap_or_default();
-        let amount = widgets::TextInput::new(focus_handle, "Amount", widgets::InputMode::Decimal)
-            .with_text(amount_text);
+        let amount = widgets::new_input("Amount", amount_text, window, cx);
+        amount.update(cx, |input, cx| input.set_validator(|text, _| valid_amount(text), cx));
+        let refresh_minutes = Arc::new(AtomicU64::new(
+            config
+                .borrow()
+                .get_scoped("currency", "refresh_interval_minutes")
+                .and_then(Value::as_u64)
+                .unwrap_or(15)
+                .clamp(1, 1440),
+        ));
         let plugin = Self {
             config,
             state: Arc::clone(&state),
             amount,
+            refresh_minutes: Arc::clone(&refresh_minutes),
         };
         load_currencies(Arc::clone(&state));
         request_rate(Arc::clone(&state));
 
-        // Periodic rate refresh (15 minutes).
+        // Periodic rate refresh; the interval can change while running.
         let refresh_state = Arc::clone(&state);
         thread::Builder::new()
             .name("currency-refresh".into())
             .spawn(move || {
+                let mut last = std::time::Instant::now();
                 loop {
-                    thread::sleep(Duration::from_secs(15 * 60));
-                    request_rate(Arc::clone(&refresh_state));
+                    thread::sleep(Duration::from_secs(10));
+                    let interval = refresh_minutes.load(Ordering::Relaxed) * 60;
+                    if last.elapsed() >= Duration::from_secs(interval) {
+                        last = std::time::Instant::now();
+                        request_rate(Arc::clone(&refresh_state));
+                    }
                 }
             })
             .ok();
@@ -256,70 +277,28 @@ impl Plugin for CurrencyPlugin {
     }
 
     fn settings_fields(&self) -> Vec<SettingField> {
-        vec![
-            SettingField::text(
-                "from",
-                "Source currency",
-                "USD",
-                "",
-            ),
-            SettingField::text(
-                "to",
-                "Target currency",
-                "EUR",
-                "",
-            ),
-            SettingField::int(
-                "refresh_interval_minutes",
-                "Refresh interval",
-                1,
-                1440,
-                1,
-                15,
-            ),
-        ]
+        let mut field = SettingField::int(
+            "refresh_interval_minutes",
+            "Refresh every (minutes)",
+            1,
+            1440,
+            1,
+            15,
+        );
+        field.description = "How often the exchange rate is fetched.";
+        vec![field]
     }
 
-    fn apply_settings(&mut self, values: &[(&str, Value)], cx: &mut Context<DockView>) {
-        let mut from_changed = false;
-        let mut to_changed = false;
+    fn apply_settings(&mut self, values: &[(&str, Value)], _cx: &mut Context<DockView>) {
         for (key, value) in values {
-            match *key {
-                "from" => {
-                    if let Value::String(v) = value {
-                        let code = v.trim().to_uppercase();
-                        if let Ok(mut state) = self.state.lock() {
-                            state.from = code.clone();
-                        }
-                        self.config
-                            .borrow_mut()
-                            .set_scoped("currency", "from", Value::String(code));
-                        from_changed = true;
-                    }
+            if *key == "refresh_interval_minutes" {
+                if let Some(minutes) = value.as_u64() {
+                    self.refresh_minutes.store(minutes, Ordering::Relaxed);
+                    self.config
+                        .borrow_mut()
+                        .set_scoped("currency", key, value.clone());
                 }
-                "to" => {
-                    if let Value::String(v) = value {
-                        let code = v.trim().to_uppercase();
-                        if let Ok(mut state) = self.state.lock() {
-                            state.to = code.clone();
-                        }
-                        self.config
-                            .borrow_mut()
-                            .set_scoped("currency", "to", Value::String(code));
-                        to_changed = true;
-                    }
-                }
-                "refresh_interval_minutes" => {
-                    if let Value::Number(n) = value {
-                        let _ = n.as_u64();
-                    }
-                }
-                _ => {}
             }
-        }
-        if from_changed || to_changed {
-            let _ = request_rate_if_needed(Arc::clone(&self.state));
-            cx.notify();
         }
     }
 
@@ -341,8 +320,7 @@ impl Plugin for CurrencyPlugin {
                 },
             )
         };
-        let amount_field = widgets::text_field(cx, "currency", "", "currency-amount", &self.amount)
-            .w(gpui::px(72.));
+        let amount_field = widgets::text_field(&self.amount).w(gpui::px(90.));
         gpui::div()
             .flex()
             .items_center()
@@ -360,23 +338,20 @@ impl Plugin for CurrencyPlugin {
         34.0
     }
 
-    fn text_input(&mut self, event: &KeyDownEvent, cx: &mut Context<DockView>) {
-        let outcome = self.amount.handle_key(event, cx);
-        if outcome.cancelled {
-            self.amount.set_text(
-                self.state
-                    .lock()
-                    .ok()
-                    .and_then(|state| state.amount)
-                    .map(format_amount_plain)
-                    .unwrap_or_default(),
-            );
+    fn inputs(&self) -> Vec<Entity<InputState>> {
+        vec![self.amount.clone()]
+    }
+
+    fn input_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<DockView>,
+    ) {
+        if !matches!(event, InputEvent::Change) {
             return;
         }
-        if outcome.submitted || !outcome.changed {
-            return;
-        }
-        let draft = self.amount.text().to_string();
+        let draft = input.read(cx).value().to_string();
         let parsed = if draft.is_empty() {
             None
         } else {
@@ -411,6 +386,14 @@ fn request_rate_if_needed(state: Arc<Mutex<CurrencyState>>) {
     } else {
         let _ = (from, to);
     }
+}
+
+/// Digits with one decimal point and at most 12 decimals.
+fn valid_amount(text: &str) -> bool {
+    let (whole, decimals) = text.split_once('.').unwrap_or((text, ""));
+    (text.is_empty() || !whole.is_empty())
+        && decimals.len() <= 12
+        && whole.chars().chain(decimals.chars()).all(|c| c.is_ascii_digit())
 }
 
 fn configured_currency(value: Option<&Value>) -> String {

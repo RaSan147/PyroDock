@@ -1,10 +1,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFontDatabase, QGuiApplication
+
+_FONT_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
+_plex_loaded = False
+
+def load_plex() -> None:
+    global _plex_loaded
+    if _plex_loaded:
+        return
+    for name in ("IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf"):
+        path = _FONT_DIR / name
+        if path.is_file():
+            QFontDatabase.addApplicationFont(str(path))
+    _plex_loaded = True
+
+PLEX_FAMILY = '"IBM Plex Sans", "Segoe UI", sans-serif'
 
 ThemePreference = Literal["system", "dark", "light"]
 BackdropPreference = Literal["hyperglass", "mica", "acrylic", "solid"]
@@ -344,8 +360,9 @@ QPushButton#Pill {{
     border-radius: 12px;
     padding: 2px 8px 2px 7px;
     color: {Colors.TEXT_PRIMARY};
+    font-family: {PLEX_FAMILY};
     font-size: 10px;
-    font-weight: 500;
+    font-weight: 400;
     text-align: left;
 }}
 QPushButton#Pill:hover {{

@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from .icons import get_icon
-from .theme import Colors
+from .theme import Colors, PLEX_FAMILY
 
 
 class NoWheelComboBox(QComboBox):
@@ -643,7 +643,7 @@ class Header(QWidget):
         self._ip_label = CopyableLabel()
         self._ip_label.setObjectName("TileSubtitle")
         self._ip_label.setStyleSheet(
-            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+            f"font-family: {PLEX_FAMILY}; font-size: 10px; font-weight: 500; color: {Colors.TEXT_SECONDARY};"
         )
         details_layout.addWidget(self._ip_label)
         self._ip_control = QPushButton()
@@ -774,7 +774,7 @@ class Header(QWidget):
         rate_label = QLabel("--", group)
         rate_label.setObjectName("TileSubtitle")
         rate_label.setStyleSheet(
-            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+            f"font-family: {PLEX_FAMILY}; font-size: 10px; font-weight: 500; color: {Colors.TEXT_SECONDARY};"
         )
         rate_label.setToolTip(label)
         group_layout.addWidget(icon_label)
@@ -789,7 +789,7 @@ class Header(QWidget):
 
     def retheme(self) -> None:
         rate_style = (
-            f"font-size: 10px; font-weight: 600; color: {Colors.TEXT_SECONDARY};"
+            f"font-family: {PLEX_FAMILY}; font-size: 10px; font-weight: 500; color: {Colors.TEXT_SECONDARY};"
         )
         self._ip_label.setStyleSheet(rate_style)
         self._currency_label.setStyleSheet(rate_style)

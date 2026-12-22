@@ -492,6 +492,26 @@ pub fn configure_window(window: &Window, bounds: Bounds<Pixels>) {
 #[cfg(not(windows))]
 pub fn configure_window(_window: &Window, _bounds: Bounds<Pixels>) {}
 
+/// true: stay above other windows; false: let fullscreen apps and games cover the dock.
+pub fn set_topmost(window: &Window, topmost: bool) {
+    #[cfg(windows)]
+    if let Some(target) = window_target(window) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SetWindowPos,
+        };
+        let hwnd = windows::Win32::Foundation::HWND(target.hwnd() as *mut _);
+        let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        // SAFETY: the handle belongs to the live window passed in.
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, topmost);
+}
+
 /// true: stay above fullscreen apps/games; false (default): step aside for them.
 #[cfg(windows)]
 pub fn clear_accent(window: &Window) {

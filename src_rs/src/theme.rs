@@ -200,7 +200,7 @@ pub mod font {
     use super::*;
 
     pub fn FAMILY() -> String {
-        font_override("font_family", "IBM Plex Sans")
+        font_override("font_family", "Segoe UI")
     }
     pub fn PILL_FAMILY() -> String {
         font_override("font_pill_family", "IBM Plex Sans")
@@ -221,6 +221,10 @@ pub mod font {
         FontWeight::SEMIBOLD
     }
     pub fn PILL_WEIGHT() -> FontWeight {
+        FontWeight::NORMAL
+    }
+    /// Second-line stats. Medium is a real face, not a synthesized bold.
+    pub fn DETAIL_WEIGHT() -> FontWeight {
         FontWeight::MEDIUM
     }
 }

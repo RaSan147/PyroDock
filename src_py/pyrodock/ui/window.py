@@ -284,12 +284,22 @@ class DockWindow(QWidget):
         for pid, tile in self._plugin_tiles.items():
             tile.setVisible(plugin_id is None or pid == plugin_id)
 
+    def _settings_open(self) -> bool:
+        return (
+            self._settings_panel is not None
+            and self._stack.currentWidget() is self._settings_panel
+        )
+
     def _on_pill_click(self, plugin: Plugin) -> None:
+        # A pill always leaves Settings for that plugin, never toggles it shut.
+        left_settings = self._settings_open()
+        if left_settings:
+            self._settings_panel.closed.emit()
         if self._pill_action == "all":
             self._show_only_plugin(None)
             self._expand(animated=True, force_resize=True)
             return
-        if self._expanded and self._active_plugin_id == plugin.id:
+        if not left_settings and self._expanded and self._active_plugin_id == plugin.id:
             self._collapse(animated=True)
             return
         self._show_only_plugin(plugin.id)
@@ -310,10 +320,7 @@ class DockWindow(QWidget):
             self._expand(animated=True)
 
     def open_settings(self) -> None:
-        if (
-            self._settings_panel is not None
-            and self._stack.currentWidget() is self._settings_panel
-        ):
+        if self._settings_open():
             self._settings_panel.closed.emit()
             return
         if not self._expanded:
@@ -424,23 +431,28 @@ class DockWindow(QWidget):
             + self._footer.height()
         )
         area = self._screen_work_area()
+        # Measure from the header's resting position, not the current top edge:
+        # an upward-expanded (or still animating) window's top is elsewhere.
+        anchor_y = self._anchor_y()
+        # The previous view's minimum height must not clamp a smaller one.
+        self.setMinimumHeight(COLLAPSED_HEIGHT)
         if self._active_plugin_id is not None:
             desired = max(120, content_h)
         else:
             desired = max(MIN_EXPANDED_HEIGHT, self._expanded_height or content_h)
-        space_below = area.bottom() - self.y() + 1
-        space_above = (self.y() + self.height()) - area.top()
+        space_below = area.bottom() - anchor_y + 1
+        space_above = anchor_y + COLLAPSED_HEIGHT - area.top()
 
         if space_below < desired and space_above > space_below:
             self._expanded_upward = True
             self._set_layout_order(upward=True)
             target = min(desired, max(COLLAPSED_HEIGHT, space_above))
-            target_y = (self.y() + self.height()) - target
+            target_y = anchor_y + COLLAPSED_HEIGHT - target
         else:
             self._expanded_upward = False
             self._set_layout_order(upward=False)
             target = min(desired, max(COLLAPSED_HEIGHT, space_below))
-            target_y = self.y()
+            target_y = anchor_y
 
         if self._active_plugin_id is None:
             self._expanded_height = target
@@ -449,6 +461,7 @@ class DockWindow(QWidget):
     def _collapse(self, animated: bool = True) -> None:
         if not self._expanded:
             return
+        target_y = self._anchor_y()
         self._expanded = False
         self.setMinimumHeight(COLLAPSED_HEIGHT)
         self._header.set_chevron("chevron-down", 15)
@@ -457,16 +470,20 @@ class DockWindow(QWidget):
         self._size_grip.setVisible(False)
         self._show_collapsed_view()
         if self._expanded_upward:
-            # Collapsing an upward-expanded dock: keep the bottom edge where
-            # the body hung from, but switch the layout back to downward so
-            # the header (pills) sits at the top of the collapsed bar instead
-            # of being pushed below it.
-            target_y = self.y() + self.height() - COLLAPSED_HEIGHT
+            # Switch the layout back to downward so the header (pills) sits at
+            # the top of the collapsed bar instead of being pushed below it.
             self._expanded_upward = False
             self._set_layout_order(upward=False)
-        else:
-            target_y = self.y()
         self._animate_height(COLLAPSED_HEIGHT, animated, target_y=target_y)
+
+    def _anchor_y(self) -> int:
+        """Top of the collapsed bar, wherever the window is headed."""
+        rect = self.geometry()
+        if self._anim.state() == QPropertyAnimation.State.Running:
+            rect = self._anim.endValue()
+        if self._expanded_upward:
+            return rect.y() + rect.height() - COLLAPSED_HEIGHT
+        return rect.y()
 
     def _set_layout_order(self, upward: bool) -> None:
         for w in (self._header, self._stack, self._footer):
@@ -545,7 +562,7 @@ class DockWindow(QWidget):
     def _save_geometry(self) -> None:
         height = self._expanded_height or DEFAULT_EXPANDED_HEIGHT
         self._config.set(
-            [self.x(), self.y(), self.width(), height],
+            [self.x(), self._anchor_y(), self.width(), height],
             "window",
             "geometry",
         )

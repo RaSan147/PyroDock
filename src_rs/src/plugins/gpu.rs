@@ -14,8 +14,7 @@ use super::gpu_nvml::NvmlProbe;
 use super::gpu_probe::{GpuProbe, ProbeReading, find_reading, merge_probe};
 
 use crate::config::Config;
-use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, SettingField, Status, rjust_figure};
-use serde_json::Value;
+use crate::plugin::{ActionSpec, Header, MenuEntry, Plugin, Status, rjust_figure};
 use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
@@ -531,28 +530,6 @@ impl Plugin for GpuPlugin {
         }
     }
 
-    fn settings_fields(&self) -> Vec<SettingField> {
-        vec![SettingField::float(
-            "sample_interval_seconds",
-            "Sample interval",
-            0.25,
-            5.0,
-            0.25,
-            widgets::SAMPLE_INTERVAL.as_secs_f64(),
-        )]
-    }
-
-    fn apply_settings(&mut self, values: &[(&str, Value)], _cx: &mut Context<DockView>) {
-        for (key, value) in values {
-            if *key == "sample_interval_seconds" {
-                if let Value::Number(n) = value {
-                    let interval = n.as_f64().unwrap_or(widgets::SAMPLE_INTERVAL.as_secs_f64());
-                    // Interval applied on next sample cycle by monitor thread
-                    let _ = interval;
-                }
-            }
-        }
-    }
 }
 
 fn threshold_status(percent: f32) -> Status {

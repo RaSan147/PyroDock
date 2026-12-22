@@ -99,17 +99,9 @@ fn main() {
             tracing::warn!(%error, "failed to load embedded IBM Plex Sans");
         }
         let (anchor, expanded_height, display_id) = window::restore_geometry(&config.borrow(), cx);
-        let focus_handle = cx.focus_handle();
-        let obs_url_focus = cx.focus_handle();
-        let obs_key_focus = cx.focus_handle();
-        let all_plugins = plugins::all(
-            Rc::clone(&config),
-            runtime.handle(),
-            focus_handle,
-            obs_url_focus,
-            obs_key_focus,
-        );
+        gpui_component::init(cx);
         let view_config = Rc::clone(&config);
+        let plugin_runtime = runtime.handle().clone();
         let view_hotkeys = Arc::clone(&hotkey_queue);
 
         // The window is a fixed envelope; the dock is a rounded shape inside it that
@@ -142,6 +134,8 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                let all_plugins =
+                    plugins::all(Rc::clone(&view_config), &plugin_runtime, window, cx);
                 let view = cx.new(|cx| {
                     DockView::new(
                         cx,

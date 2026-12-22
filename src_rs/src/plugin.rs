@@ -1,6 +1,7 @@
 use crate::theme::color;
 use crate::window::DockView;
-use gpui::{AnyElement, Context, KeyDownEvent, Rgba};
+use gpui::{AnyElement, Context, Entity, Rgba, Window};
+use gpui_component::input::{InputEvent, InputState};
 use serde_json::Value;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -309,7 +310,19 @@ pub trait Plugin {
     fn detail_height(&self) -> f32 {
         0.0
     }
-    fn text_input(&mut self, _event: &KeyDownEvent, _cx: &mut Context<DockView>) {}
+    /// Text fields drawn by `render_detail`; the dock forwards their events.
+    fn inputs(&self) -> Vec<Entity<InputState>> {
+        Vec::new()
+    }
+    fn input_event(
+        &mut self,
+        _input: &Entity<InputState>,
+        _event: &InputEvent,
+        _cx: &mut Context<DockView>,
+    ) {
+    }
+    /// Push values changed in the background into the text fields.
+    fn sync_inputs(&mut self, _window: &mut Window, _cx: &mut Context<DockView>) {}
     fn tick(&mut self, _cx: &mut Context<DockView>) {}
     fn dispose(&mut self) {}
 

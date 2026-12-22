@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent};
+use gpui::{AnyElement, App, Context, Entity, Window};
+use gpui_component::input::{InputEvent, InputState};
 use obws::requests::inputs::InputId;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -53,12 +54,6 @@ struct ObsSettings {
     password: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ObsField {
-    Url,
-    Key,
-}
-
 pub struct ObsPlugin {
     config: Rc<std::cell::RefCell<Config>>,
     state: Arc<Mutex<ObsState>>,
@@ -67,28 +62,28 @@ pub struct ObsPlugin {
     /// Password discovered from OBS's local config when our saved key was stale.
     auto_key: Arc<Mutex<Option<String>>>,
     tx: UnboundedSender<ObsCommand>,
-    url_input: widgets::TextInput,
-    key_input: widgets::TextInput,
-    active_field: ObsField,
+    url_input: Entity<InputState>,
+    key_input: Entity<InputState>,
+    /// Values waiting to be shown in the fields on the next frame.
+    stale_inputs: bool,
 }
 
 impl ObsPlugin {
     pub fn new(
         config: Rc<std::cell::RefCell<Config>>,
         runtime: &tokio::runtime::Handle,
-        url_focus: FocusHandle,
-        key_focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Self {
         let settings = {
             let config = config.borrow();
             ObsSettings::from_config(&config)
         };
         let url_input =
-            widgets::TextInput::new(url_focus, "ws://127.0.0.1:4455", widgets::InputMode::Text)
-                .with_text(settings.url.clone());
+            widgets::new_input("ws://127.0.0.1:4455", settings.url.clone(), window, cx);
         let key_input =
-            widgets::TextInput::new(key_focus, "WebSocket key", widgets::InputMode::Text)
-                .with_text(settings.password.clone());
+            widgets::new_input("WebSocket password", settings.password.clone(), window, cx);
+        key_input.update(cx, |input, cx| input.set_masked(true, window, cx));
         let settings = Arc::new(Mutex::new(settings));
         let state = Arc::new(Mutex::new(ObsState::default()));
         let notice = Arc::new(Mutex::new(None));
@@ -232,7 +227,7 @@ impl ObsPlugin {
             tx,
             url_input,
             key_input,
-            active_field: ObsField::Url,
+            stale_inputs: false,
         }
     }
 
@@ -249,9 +244,8 @@ impl ObsPlugin {
     /// Apply the current field values. With `connect_now` the worker drops its
     /// current client and reconnects immediately; otherwise the next retry tick
     /// picks the new settings up.
-    fn apply_drafts(&mut self, connect_now: bool) {
-        let url = self.url_input.text().trim().to_string();
-        let key = self.key_input.text().to_string();
+    fn apply_values(&mut self, url: String, key: String, connect_now: bool) {
+        let url = url.trim().to_string();
         let (host, port) = match ObsSettings::parse_url(&url) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -284,8 +278,10 @@ impl ObsPlugin {
         }
     }
 
-    fn apply_and_connect(&mut self) {
-        self.apply_drafts(true);
+    fn apply_drafts(&mut self, connect_now: bool, cx: &App) {
+        let url = self.url_input.read(cx).value().to_string();
+        let key = self.key_input.read(cx).value().to_string();
+        self.apply_values(url, key, connect_now);
     }
 }
 
@@ -429,16 +425,10 @@ impl Plugin for ObsPlugin {
         let _ = self.tx.send(ObsCommand::ToggleRecord);
     }
 
-    fn perform(&mut self, action: &str, _cx: &mut Context<DockView>) {
+    fn perform(&mut self, action: &str, cx: &mut Context<DockView>) {
         match action {
-            "edit_url" => {
-                self.active_field = ObsField::Url;
-            }
-            "edit_key" => {
-                self.active_field = ObsField::Key;
-            }
             "connect" => {
-                self.apply_and_connect();
+                self.apply_drafts(true, cx);
             }
             "toggle_record" => {
                 let _ = self.tx.send(ObsCommand::ToggleRecord);
@@ -472,39 +462,52 @@ impl Plugin for ObsPlugin {
         }
     }
 
-    fn text_input(&mut self, event: &KeyDownEvent, cx: &mut Context<DockView>) {
-        let outcome = match self.active_field {
-            ObsField::Url => self.url_input.handle_key(event, cx),
-            ObsField::Key => self.key_input.handle_key(event, cx),
-        };
-        if outcome.submitted {
-            self.apply_and_connect();
-        } else if outcome.changed {
-            // Apply live so a typed/pasted key or URL is used on the next retry
-            // even if the user never presses Enter or clicks Connect.
-            self.apply_drafts(false);
-        } else if outcome.cancelled {
-            let snapshot = self
-                .settings
-                .lock()
-                .ok()
-                .map(|settings| (settings.url.clone(), settings.password.clone()));
-            if let Some((url, key)) = snapshot {
-                self.url_input.set_text(url);
-                self.key_input.set_text(key);
-            }
+    fn inputs(&self) -> Vec<Entity<InputState>> {
+        vec![self.url_input.clone(), self.key_input.clone()]
+    }
+
+    fn input_event(
+        &mut self,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<DockView>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } => self.apply_drafts(true, cx),
+            // Apply live so a pasted key or URL is used on the next retry.
+            InputEvent::Change => self.apply_drafts(false, cx),
+            _ => {}
         }
+    }
+
+    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<DockView>) {
+        if !std::mem::take(&mut self.stale_inputs) {
+            return;
+        }
+        let Some((url, key)) = self
+            .settings
+            .lock()
+            .ok()
+            .map(|settings| (settings.url.clone(), settings.password.clone()))
+        else {
+            return;
+        };
+        self.url_input
+            .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.key_input
+            .update(cx, |input, cx| input.set_value(key, window, cx));
     }
 
     fn tick(&mut self, _cx: &mut Context<DockView>) {
         let resolved = self.auto_key.lock().ok().and_then(|mut slot| slot.take());
         if let Some(password) = resolved {
-            if self.key_input.text() != password {
-                self.key_input.set_text(password.clone());
-                self.config
-                    .borrow_mut()
-                    .set_scoped("obs", "password", Value::String(password));
+            if let Ok(mut settings) = self.settings.lock() {
+                settings.password = password.clone();
             }
+            self.stale_inputs = true;
+            self.config
+                .borrow_mut()
+                .set_scoped("obs", "password", Value::String(password));
         }
     }
 
@@ -545,11 +548,10 @@ impl Plugin for ObsPlugin {
             Some(desktop) if desktop.muted => "Unmute Desktop",
             _ => "Mute Desktop",
         };
-        let url_field = widgets::text_field(cx, "obs", "edit_url", "obs-url", &self.url_input)
+        let url_field = widgets::text_field(&self.url_input)
             .flex_1()
             .min_w(gpui::px(0.));
-        let key_field = widgets::text_field(cx, "obs", "edit_key", "obs-key", &self.key_input)
-            .w(gpui::px(130.));
+        let key_field = widgets::text_field(&self.key_input).w(gpui::px(130.));
         gpui::div()
             .flex()
             .flex_col()
@@ -624,74 +626,33 @@ impl Plugin for ObsPlugin {
     }
 
     fn settings_fields(&self) -> Vec<SettingField> {
-        vec![
-            SettingField::text(
-                "host",
-                "Host",
-                "127.0.0.1",
-                "127.0.0.1",
-            ),
-            SettingField::int(
-                "port",
-                "Port",
-                1,
-                65535,
-                1,
-                4455,
-            ),
-            SettingField::text(
-                "password",
-                "Password",
-                "",
-                "",
-            ),
-        ]
+        let mut url = SettingField::text("url", "WebSocket URL", "ws://127.0.0.1:4455", "");
+        url.default = Value::String("ws://127.0.0.1:4455".into());
+        let password = SettingField::text("password", "WebSocket password", "Password", "");
+        vec![url, password]
     }
 
     fn apply_settings(&mut self, values: &[(&str, Value)], _cx: &mut Context<DockView>) {
-        let mut host = "127.0.0.1".to_string();
-        let mut port: u16 = 4455;
-        let mut password = String::new();
-        let mut changed = false;
+        let Some((mut url, mut password)) = self
+            .settings
+            .lock()
+            .ok()
+            .map(|settings| (settings.url.clone(), settings.password.clone()))
+        else {
+            return;
+        };
+        let before = (url.clone(), password.clone());
         for (key, value) in values {
+            let Some(value) = value.as_str() else { continue };
             match *key {
-                "host" => {
-                    if let Value::String(v) = value {
-                        host = v.clone();
-                        self.config
-                            .borrow_mut()
-                            .set_scoped("obs", "host", Value::String(v.clone()));
-                        changed = true;
-                    }
-                }
-                "port" => {
-                    if let Value::Number(n) = value {
-                        port = n.as_u64().unwrap_or(4455) as u16;
-                        self.config
-                            .borrow_mut()
-                            .set_scoped("obs", "port", Value::from(port as i64));
-                        changed = true;
-                    }
-                }
-                "password" => {
-                    if let Value::String(v) = value {
-                        password = v.clone();
-                        self.config
-                            .borrow_mut()
-                            .set_scoped("obs", "password", Value::String(v.clone()));
-                        changed = true;
-                    }
-                }
+                "url" => url = value.to_string(),
+                "password" => password = value.to_string(),
                 _ => {}
             }
         }
-        if changed {
-            let mut settings = self.settings.lock().unwrap();
-            settings.host = host.clone();
-            settings.port = port;
-            settings.password = password;
-            // Rebuild URL
-            settings.url = format!("ws://{host}:{port}");
+        if (url.clone(), password.clone()) != before {
+            self.apply_values(url, password, true);
+            self.stale_inputs = true;
         }
     }
 }

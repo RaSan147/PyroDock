@@ -1,12 +1,16 @@
-use std::rc::Rc;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, InteractiveElement, SharedString, div, px, svg};
+use gpui::{
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, SharedString, Subscription,
+    Window, div, px, svg,
+};
+use gpui_component::input::{InputEvent, InputState};
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::plugin::{Plugin, SettingField, SettingKind};
+use crate::plugin::{Plugin, SettingKind};
 use crate::theme::{self, color, font, radius, ACCENT_CHOICES, BACKDROP_CHOICES, THEME_CHOICES};
 use crate::widgets;
 use crate::window::DockView;
@@ -28,220 +32,183 @@ impl SettingsTab {
     }
 }
 
+struct Field {
+    plugin_id: &'static str,
+    key: &'static str,
+    input: Entity<InputState>,
+}
+
 pub struct SettingsPanelState {
-    pub tab: SettingsTab,
-    pub search: String,
-    pub selected_plugin: Option<usize>,
-    pub showing: bool,
-    pub editing_field: Option<(String, String)>,
+    tab: SettingsTab,
+    search: Entity<InputState>,
+    /// Created once per visit so focus, caret and undo history survive repaints.
+    fields: Vec<Field>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsPanelState {
-    pub fn new() -> Self {
+    pub fn new(
+        plugins: &[Box<dyn Plugin>],
+        config: &Config,
+        window: &mut Window,
+        cx: &mut Context<DockView>,
+    ) -> Self {
+        let search = widgets::new_input("Search plugins…", "", window, cx);
+        let mut subscriptions = vec![cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut DockView, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(panel) = this.settings_panel.as_mut() {
+                        panel.tab = SettingsTab::Plugins;
+                    }
+                    cx.notify();
+                }
+            },
+        )];
+        let mut fields = Vec::new();
+        for plugin in plugins {
+            let plugin_id = plugin.id();
+            for field in plugin.settings_fields() {
+                if !matches!(field.kind, SettingKind::Text | SettingKind::Int) {
+                    continue;
+                }
+                let key = field.key;
+                let value = match config.get_scoped(plugin_id, key).unwrap_or(&field.default) {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                let input = widgets::new_input(field.placeholder, value, window, cx);
+                if key == "password" {
+                    input.update(cx, |input, cx| input.set_masked(true, window, cx));
+                }
+                subscriptions.push(cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this: &mut DockView, input, event: &InputEvent, _window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            let text = input.read(cx).value().to_string();
+                            this.apply_plugin_setting(plugin_id, key, &text, cx);
+                        }
+                    },
+                ));
+                fields.push(Field {
+                    plugin_id,
+                    key,
+                    input,
+                });
+            }
+        }
         Self {
             tab: SettingsTab::General,
-            search: String::new(),
-            selected_plugin: None,
-            showing: false,
-            editing_field: None,
+            search,
+            fields,
+            _subscriptions: subscriptions,
         }
+    }
+
+    pub fn field_keys(&self) -> Vec<(&'static str, &'static str)> {
+        self.fields.iter().map(|f| (f.plugin_id, f.key)).collect()
+    }
+
+    fn field(&self, plugin_id: &str, key: &str) -> Option<&Entity<InputState>> {
+        self.fields
+            .iter()
+            .find(|f| f.plugin_id == plugin_id && f.key == key)
+            .map(|f| &f.input)
+    }
+
+    pub fn field_text(&self, plugin_id: &str, key: &str, cx: &gpui::App) -> Option<String> {
+        self.field(plugin_id, key)
+            .map(|input| input.read(cx).value().to_string())
     }
 }
 
 pub fn render_settings_panel(
-    state: &mut SettingsPanelState,
+    dock: &DockView,
     config: Rc<RefCell<Config>>,
-    plugins: &[Box<dyn Plugin>],
     cx: &mut Context<DockView>,
 ) -> AnyElement {
-    let query = state.search.to_lowercase();
+    let Some(state) = dock.settings_panel.as_ref() else {
+        return div().into_any_element();
+    };
+    let query = state.search.read(cx).value().trim().to_lowercase();
 
     let header = div()
         .id("settings-header")
-        .h(px(50.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .pt(px(4.))
-        .pb(px(3.))
-        .child(
-            div()
-                .id("settings-back-btn")
-                .size(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius::BTN)
-                .bg(color::BTN_BG())
-                .border_1()
-                .border_color(color::ACTION_BORDER())
-                .cursor_pointer()
-                .hover(|style| style.bg(color::BTN_BG_HOVER()))
-                .child(
-                    svg()
-                        .path(crate::icons::icon_path("chevron-left"))
-                        .size(px(14.))
-                        .text_color(color::TEXT_SECONDARY()),
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.close_settings(cx);
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(font::TITLE_SIZE())
-                        .font_weight(font::TITLE_WEIGHT())
-                        .text_color(color::TEXT_PRIMARY())
-                        .child("Settings")
-                )
-                .child(
-                    div()
-                        .text_size(font::SUBTITLE_SIZE())
-                        .text_color(color::TEXT_SECONDARY())
-                        .child("Appearance, plugins, and behavior")
-                ),
-        );
-
-    let search_row = div()
-        .h(px(34.))
-        .px(px(12.))
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(
-            svg()
-                .path(crate::icons::icon_path("search"))
-                .size(px(13.))
-                .text_color(color::TEXT_MUTED()),
-        )
+        .px(px(2.))
+        .py(px(4.))
+        .child(icon_button(cx, "settings-back-btn", "chevron-left", true, |this, cx| {
+            this.close_settings(cx);
+        }))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.))
-                .child(widgets::text_field(
-                    cx,
-                    "__settings__",
-                    "",
-                    "settings-search",
-                    &widgets::TextInput::new(
-                        cx.focus_handle(),
-                        "Search settings…",
-                        widgets::InputMode::Text,
-                    )
-                    .with_text(state.search.clone())
-                ))
-                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
-                    if let Some(state) = this.settings_panel.as_mut() {
-                        let key = event.keystroke.key.as_str();
-                        match key {
-                            "backspace" => {
-                                if !state.search.is_empty() {
-                                    state.search.pop();
-                                }
-                            }
-                            _ => {
-                                if let Some(ch) = event.keystroke.key_char.as_deref() {
-                                    if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
-                                        state.search.push_str(ch);
-                                    }
-                                }
-                            }
-                        }
-                        cx.notify();
-                    }
-                })),
-        );
+                .text_size(font::TITLE_SIZE())
+                .font_weight(font::TITLE_WEIGHT())
+                .child("Settings"),
+        )
+        .child(widgets::text_field(&state.search).w(px(190.)));
 
-    let tabs = div()
-        .h(px(34.))
-        .px(px(12.))
-        .flex()
-        .gap(px(6.))
-        .children(
-            [
-                SettingsTab::General,
-                SettingsTab::Appearance,
-                SettingsTab::Plugins,
-            ]
-            .into_iter()
-            .map(|tab| {
-                let active = state.tab == tab;
-                let tab_idx = match tab {
-                    SettingsTab::General => 0usize,
-                    SettingsTab::Appearance => 1usize,
-                    SettingsTab::Plugins => 2usize,
-                };
-                let mut btn = div()
-                    .id(("settings-tab", tab_idx))
-                    .h(px(26.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius::BTN)
-                    .text_size(font::MENU_SIZE())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(if active {
-                        color::TEXT_PRIMARY()
-                    } else {
-                        color::TEXT_SECONDARY()
-                    })
-                    .child(tab.label());
-                if active {
-                    btn = btn
-                        .bg(color::TILE_BG_HOVER())
-                        .border_1()
-                        .border_color(color::ACTION_BORDER());
+    let tabs = div().flex().gap(px(6.)).pb(px(6.)).children(
+        [
+            SettingsTab::General,
+            SettingsTab::Appearance,
+            SettingsTab::Plugins,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let active = state.tab == tab;
+            div()
+                .id(("settings-tab", index))
+                .h(px(26.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(radius::BTN)
+                .cursor_pointer()
+                .text_size(font::MENU_SIZE())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(if active {
+                    color::TEXT_PRIMARY()
                 } else {
-                    btn = btn.hover(|style| style.bg(color::BTN_BG_HOVER()));
-                }
-                let tab_clone = tab;
-                btn = btn.on_click(cx.listener(move |this, _event, _window, cx| {
+                    color::TEXT_SECONDARY()
+                })
+                .when(active, |tab| {
+                    tab.bg(color::TILE_BG_HOVER())
+                        .border_1()
+                        .border_color(color::ACTION_BORDER())
+                })
+                .when(!active, |tab| tab.hover(|s| s.bg(color::BTN_BG_HOVER())))
+                .child(tab.label())
+                .on_click(cx.listener(move |this, _event, _window, cx| {
                     if let Some(state) = this.settings_panel.as_mut() {
-                        state.tab = tab_clone;
+                        state.tab = tab;
                         cx.notify();
                     }
-                }));
-                btn.into_any_element()
-            }),
-        );
+                }))
+        }),
+    );
 
     let content = match state.tab {
-        SettingsTab::General => render_general(state, config.clone(), cx),
-        SettingsTab::Appearance => render_appearance(state, config.clone(), cx),
-        SettingsTab::Plugins => render_plugins(state, config.clone(), plugins, cx, &query),
+        SettingsTab::General => render_general(config, cx),
+        SettingsTab::Appearance => render_appearance(config, cx),
+        SettingsTab::Plugins => render_plugins(dock, state, &query, cx),
     };
 
+    // The dock's content area already scrolls, so this is a plain column.
     div()
         .id("settings-panel")
         .flex()
         .flex_col()
         .w_full()
-        .h_full()
-        .bg(color::ROOT_BG())
-        .font_family(font::FAMILY())
-        .text_color(color::TEXT_PRIMARY())
         .child(header)
-        .child(search_row)
         .child(tabs)
-        .child(
-            div()
-                .id("settings-scroll")
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .px(px(12.))
-                .py(px(8.))
-                .child(content),
-        )
+        .child(content)
         .into_any_element()
 }
 
@@ -254,14 +221,12 @@ fn read_app_value(config: &Config, config_key: &str) -> serde_json::Value {
 }
 
 fn render_general(
-    state: &mut SettingsPanelState,
     config: Rc<RefCell<Config>>,
     cx: &mut Context<DockView>,
 ) -> AnyElement {
-    let _ = state;
     let config_ref = config.borrow();
     let animations = read_app_value(&config_ref, "app.animations").as_bool().unwrap_or(true);
-    let always_on_top = read_app_value(&config_ref, "app.always_on_top").as_bool().unwrap_or(true);
+    let always_on_top = read_app_value(&config_ref, "app.always_on_top").as_bool().unwrap_or(false);
     let pill_action = read_app_value(&config_ref, "app.pill_action")
         .as_str()
         .unwrap_or("plugin")
@@ -293,13 +258,12 @@ fn render_general(
             cx,
             "always_on_top",
             "Always on top",
-            "Keep the dock above other windows.",
+            "Keep the dock above other windows, including fullscreen apps.",
             always_on_top,
             move |this, cx, enabled| {
                 let mut c = c2.borrow_mut();
                 c.set(&["app", "always_on_top"], serde_json::Value::Bool(enabled));
                 drop(c);
-                this.set_always_on_top(enabled, cx);
                 this.save_config();
                 cx.notify();
             },
@@ -344,11 +308,9 @@ fn render_general(
 }
 
 fn render_appearance(
-    state: &mut SettingsPanelState,
     config: Rc<RefCell<Config>>,
     cx: &mut Context<DockView>,
 ) -> AnyElement {
-    let _ = state;
     let config_ref = config.borrow();
     let theme = read_app_value(&config_ref, "app.theme")
         .as_str()
@@ -506,342 +468,155 @@ fn render_appearance(
 }
 
 fn render_plugins(
-    state: &mut SettingsPanelState,
-    config: Rc<RefCell<Config>>,
-    plugins: &[Box<dyn Plugin>],
-    cx: &mut Context<DockView>,
+    dock: &DockView,
+    state: &SettingsPanelState,
     query: &str,
+    cx: &mut Context<DockView>,
 ) -> AnyElement {
-    let editing = state.editing_field.clone();
-    let query_lower = query.trim().to_lowercase();
-    let config_ref = config.borrow();
-    let mut sections: Vec<AnyElement> = Vec::new();
-    for plugin in plugins.iter() {
+    let count = dock.plugins.len();
+    let mut cards = Vec::new();
+    for (index, plugin) in dock.plugins.iter().enumerate() {
+        let id = plugin.id();
         let fields = plugin.settings_fields();
-        if fields.is_empty() {
+        let matches = query.is_empty()
+            || plugin.name().to_lowercase().contains(query)
+            || fields.iter().any(|f| f.label.to_lowercase().contains(query));
+        if !matches {
             continue;
         }
-        let plugin_id = plugin.id();
-        let plugin_name = plugin.name();
-        let plugin_icon = plugin.icon();
-        let plugin_matches = query_lower.is_empty()
-            || plugin_name.to_lowercase().contains(&query_lower)
-            || plugin_id.to_lowercase().contains(&query_lower);
-        let filtered_fields: Vec<&SettingField> = fields
-            .iter()
-            .filter(|f| {
-                plugin_matches
-                    || f.label.to_lowercase().contains(&query_lower)
-                    || f.description.to_lowercase().contains(&query_lower)
-            })
-            .collect();
-        if filtered_fields.is_empty() {
-            continue;
-        }
-        let c = config.clone();
-        let section = div()
+        let tile = dock.tile_enabled(id);
+        let pill = dock.pill_enabled(id);
+        let title = div()
             .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(radius::TILE)
-            .bg(color::TILE_BG())
-            .border_1()
-            .border_color(color::TILE_BORDER())
+            .items_center()
+            .gap(px(6.))
             .child(
+                svg()
+                    .path(crate::icons::icon_path(plugin.icon()))
+                    .size(px(14.))
+                    .text_color(color::ACCENT()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(font::MENU_SIZE())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(plugin.name()),
+            )
+            .child(chip(cx, format!("tile-{id}"), "Tile", tile, move |this, cx| {
+                this.set_tile_enabled(id, !tile, cx);
+            }))
+            .child(chip(cx, format!("pill-{id}"), "Pill", pill, move |this, cx| {
+                this.set_pill_enabled(id, !pill);
+                cx.notify();
+            }))
+            .child(icon_button(
+                cx,
+                format!("up-{id}"),
+                "chevron-up",
+                index > 0,
+                move |this, cx| this.move_plugin(id, false, cx),
+            ))
+            .child(icon_button(
+                cx,
+                format!("down-{id}"),
+                "chevron-down",
+                index + 1 < count,
+                move |this, cx| this.move_plugin(id, true, cx),
+            ));
+        let options = fields.into_iter().filter_map(|field| {
+            let input = state.field(id, field.key)?;
+            Some(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        svg()
-                            .path(crate::icons::icon_path(plugin_icon))
-                            .size(px(14.))
-                            .text_color(color::ACCENT()),
-                    )
-                    .child(
                         div()
-                            .text_size(font::MENU_SIZE())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color::TEXT_PRIMARY())
-                            .child(plugin_name),
-                    ),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(10.5))
+                            .text_color(color::TEXT_SECONDARY())
+                            .child(field.label),
+                    )
+                    .child(widgets::text_field(input).w(px(190.))),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(
-                        filtered_fields
-                            .into_iter()
-                            .map(|field| {
-                                let pc = c.clone();
-                                render_plugin_setting_row(
-                                    cx,
-                                    plugin_id,
-                                    field,
-                                    &config_ref,
-                                    editing.as_ref(),
-                                    move |this, cx, values| {
-                                        let mut config = pc.borrow_mut();
-                                        for (k, v) in &values {
-                                            config.set_scoped(plugin_id, k, v.clone());
-                                        }
-                                        drop(config);
-                                        this.save_config();
-                                        cx.notify();
-                                    },
-                                )
-                            })
-                        )
-                    );
-        sections.push(section.into_any_element());
-    }
-    drop(config_ref);
-    if sections.is_empty() {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(font::MENU_SIZE())
-                    .text_color(color::TEXT_MUTED())
-                    .child("No per-plugin settings available."),
-            )
-            .into_any_element();
+        });
+        cards.push(widgets::tile_card().gap(px(6.)).child(title).children(options));
     }
     div()
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .children(sections)
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(color::TEXT_MUTED())
+                .child("Choose what appears in the dock and in which order."),
+        )
+        .children(cards)
         .into_any_element()
 }
 
-fn render_plugin_setting_row<F>(
+/// Small on/off button.
+fn chip(
     cx: &mut Context<DockView>,
-    plugin_id: &'static str,
-    field: &SettingField,
-    config: &Config,
-    editing: Option<&(String, String)>,
-    on_change: F,
-) -> AnyElement
-where
-    F: Fn(&mut DockView, &mut Context<DockView>, Vec<(&str, Value)>) + 'static,
-{
-    let current = config
-        .get_scoped(plugin_id, field.key)
-        .cloned()
-        .unwrap_or(field.default.clone());
-    let current_str = match &current {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    };
-    let checked = matches!(&current, Value::Bool(true));
-    let field_placeholder_owned = field.placeholder.to_string();
-    let on_change = Rc::new(on_change);
-
-    let field_key = field.key;
-    match field.kind {
-        SettingKind::Toggle => setting_row_toggle(
-            cx,
-            field_key,
-            field.label,
-            field.description,
-            checked,
-            move |this, cx, enabled| {
-                let on_change = Rc::clone(&on_change);
-                on_change(this, cx, vec![(field_key, Value::Bool(enabled))]);
-            },
-        ),
-        SettingKind::Combo => {
-            let choices = field.choices.clone();
-            let current_val = current_str.clone();
-            setting_row_combo(
-                cx,
-                field_key,
-                field.label,
-                field.description,
-                plugin_id,
-                &current_val,
-                choices,
-                move |this, cx, selected| {
-                    let on_change = Rc::clone(&on_change);
-                    on_change(this, cx, vec![(field_key, Value::String(selected))]);
-                },
-            )
-        }
-        SettingKind::Text | SettingKind::Int | SettingKind::Float | SettingKind::Opacity => {
-            let placeholder = if field_placeholder_owned.is_empty() {
-                field.default.to_string()
-            } else {
-                field_placeholder_owned
-            };
-            let edit_id = format!("{plugin_id}.{field_key}");
-            let is_editing = editing.map(|(k, _)| k.as_str()) == Some(edit_id.as_str());
-            let draft = if is_editing {
-                editing
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_else(|| current_str.clone())
-            } else {
-                current_str.clone()
-            };
-            let display = if draft.is_empty() {
-                placeholder.clone()
-            } else if is_editing {
-                format!("{draft}|")
-            } else {
-                draft.clone()
-            };
-            let kind = field.kind;
-            let edit_id_click = edit_id.clone();
-            let initial_draft = current_str.clone();
-            let edit_id_key = edit_id.clone();
-            let on_change_key = Rc::clone(&on_change);
-            let focus = cx.focus_handle();
-            let focus_click = focus.clone();
-            let input_box = div()
-                .id(SharedString::from(format!("setting-input-{edit_id}")))
-                .track_focus(&focus)
-                .min_w(px(72.))
-                .max_w(px(150.))
-                .h(px(24.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .rounded(radius::BTN)
-                .bg(color::BTN_BG())
-                .border_1()
-                .border_color(if is_editing {
-                    color::ACCENT()
-                } else {
-                    color::ACTION_BORDER()
-                })
-                .cursor_text()
-                .text_size(px(10.))
-                .text_color(if draft.is_empty() && !is_editing {
-                    color::TEXT_MUTED()
-                } else {
-                    color::TEXT_PRIMARY()
-                })
-                .child(display)
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    cx.stop_propagation();
-                    focus_click.focus(window, cx);
-                    if let Some(st) = this.settings_panel.as_mut() {
-                        if st.editing_field.as_ref().map(|(k, _)| k.as_str())
-                            != Some(edit_id_click.as_str())
-                        {
-                            st.editing_field =
-                                Some((edit_id_click.clone(), initial_draft.clone()));
-                        }
-                        cx.notify();
-                    }
-                }))
-                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
-                    let Some(st) = this.settings_panel.as_mut() else {
-                        return;
-                    };
-                    if st.editing_field.as_ref().map(|(k, _)| k.as_str())
-                        != Some(edit_id_key.as_str())
-                    {
-                        return;
-                    }
-                    let key = event.keystroke.key.as_str();
-                    let mut commit_val: Option<Value> = None;
-                    let mut cancel = false;
-                    if let Some((_, buf)) = st.editing_field.as_mut() {
-                        match key {
-                            "escape" => {
-                                cancel = true;
-                            }
-                            "enter" => {
-                                commit_val = Some(parse_setting_value(kind, buf));
-                            }
-                            "backspace" => {
-                                buf.pop();
-                                commit_val = Some(parse_setting_value(kind, buf));
-                            }
-                            _ => {
-                                if let Some(ch) = event.keystroke.key_char.as_deref() {
-                                    for c in ch.chars() {
-                                        let allowed = match kind {
-                                            SettingKind::Int => {
-                                                c.is_ascii_digit() || (c == '-' && buf.is_empty())
-                                            }
-                                            SettingKind::Float | SettingKind::Opacity => {
-                                                c.is_ascii_digit()
-                                                    || (c == '.' && !buf.contains('.'))
-                                                    || (c == '-' && buf.is_empty())
-                                            }
-                                            _ => !c.is_control(),
-                                        };
-                                        if allowed {
-                                            buf.push(c);
-                                        }
-                                    }
-                                    commit_val = Some(parse_setting_value(kind, buf));
-                                }
-                            }
-                        }
-                    }
-                    if cancel {
-                        st.editing_field = None;
-                        cx.notify();
-                        return;
-                    }
-                    if key == "enter" {
-                        st.editing_field = None;
-                    }
-                    if let Some(val) = commit_val {
-                        on_change_key(this, cx, vec![(field_key, val)]);
-                    }
-                    cx.notify();
-                }));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(radius::BTN)
-                .bg(color::TILE_BG())
-                .border_1()
-                .border_color(color::TILE_BORDER())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(color::TEXT_PRIMARY())
-                                .child(field.label),
-                        )
-                        .child(if field.description.is_empty() {
-                            div().into_any_element()
-                        } else {
-                            div()
-                                .text_size(px(10.))
-                                .text_color(color::TEXT_MUTED())
-                                .child(field.description)
-                                .into_any_element()
-                        }),
-                )
-                .child(input_box)
-                .into_any_element()
-        }
-    }
+    id: String,
+    label: &'static str,
+    on: bool,
+    on_click: impl Fn(&mut DockView, &mut Context<DockView>) + 'static,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(radius::BTN)
+        .border_1()
+        .border_color(if on { color::ACCENT() } else { color::ACTION_BORDER() })
+        .bg(color::BTN_BG())
+        .cursor_pointer()
+        .text_size(px(10.))
+        .text_color(if on { color::TEXT_PRIMARY() } else { color::TEXT_MUTED() })
+        .child(label)
+        .on_click(cx.listener(move |this, _event, _window, cx| on_click(this, cx)))
+        .into_any_element()
 }
+
+fn icon_button(
+    cx: &mut Context<DockView>,
+    id: impl Into<SharedString>,
+    icon: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&mut DockView, &mut Context<DockView>) + 'static,
+) -> AnyElement {
+    div()
+        .id(id.into())
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::BTN)
+        .bg(color::BTN_BG())
+        .border_1()
+        .border_color(color::ACTION_BORDER())
+        .child(
+            svg()
+                .path(crate::icons::icon_path(icon))
+                .size(px(12.))
+                .text_color(color::TEXT_SECONDARY()),
+        )
+        .when(!enabled, |button| button.opacity(0.35))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|s| s.bg(color::BTN_BG_HOVER()))
+                .on_click(cx.listener(move |this, _event, _window, cx| on_click(this, cx)))
+        })
+        .into_any_element()
+}
+
 fn setting_row_toggle<F>(
     cx: &mut Context<DockView>,
     key: &'static str,
@@ -1027,22 +802,6 @@ where
         )
         .child(btn)
         .into_any_element()
-}
-
-fn parse_setting_value(kind: SettingKind, raw: &str) -> Value {
-    match kind {
-        SettingKind::Int => raw
-            .trim()
-            .parse::<i64>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::String(raw.to_string())),
-        SettingKind::Float | SettingKind::Opacity => raw
-            .trim()
-            .parse::<f64>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::String(raw.to_string())),
-        _ => Value::String(raw.to_string()),
-    }
 }
 
 fn white_rgba() -> gpui::Rgba {

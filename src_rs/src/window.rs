@@ -10,12 +10,13 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size, svg,
 };
+use gpui_component::input::{Escape, InputEvent, InputState};
 use serde_json::Value;
 
 use crate::chrome;
 use crate::config::Config;
 use crate::icons::icon_path;
-use crate::plugin::{MenuEntry, Plugin, Status};
+use crate::plugin::{MenuEntry, Plugin, SettingKind, Status};
 use crate::settings::{render_settings_panel, SettingsPanelState};
 use crate::theme::{self, color, font, radius};
 use crate::widgets::{self, icon_box};
@@ -94,7 +95,7 @@ struct ResizeDrag {
 
 pub struct DockView {
     config: Rc<RefCell<Config>>,
-    plugins: Vec<Box<dyn Plugin>>,
+    pub(crate) plugins: Vec<Box<dyn Plugin>>,
     expanded: bool,
     expanded_upward: bool,
     /// Last full-dock expand height. A pill opening one plugin must not replace this.
@@ -122,6 +123,10 @@ pub struct DockView {
     pending_combo_callback: Option<Box<dyn Fn(&mut DockView, &mut Context<Self>, String)>>,
     /// Scale factor last seen for this window, used to detect monitor DPI changes.
     last_scale_factor: f32,
+    /// Topmost state currently applied to the native window.
+    topmost: Option<bool>,
+    /// Set once the deferred window setup has run; it would undo earlier changes.
+    window_ready: bool,
     /// Logical width the dock should keep when it is moved between monitors.
     logical_width: f32,
     logical_height: f32,
@@ -237,7 +242,7 @@ impl DockView {
     pub fn new(
         cx: &mut Context<Self>,
         config: Rc<RefCell<Config>>,
-        plugins: Vec<Box<dyn Plugin>>,
+        mut plugins: Vec<Box<dyn Plugin>>,
         expanded_height: f32,
         initial_upward: bool,
         initial_bounds: Bounds<Pixels>,
@@ -347,6 +352,20 @@ impl DockView {
         }
         let expanded_height_manual = saved_manual.unwrap_or(first_launch);
 
+        let order: Vec<String> = config
+            .borrow()
+            .get(&["window", "order"])
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        // Stable: plugins missing from the saved order keep their default position.
+        plugins.sort_by_key(|plugin| {
+            order
+                .iter()
+                .position(|id| id == plugin.id())
+                .unwrap_or(usize::MAX)
+        });
+
         Self {
             config,
             plugins,
@@ -369,6 +388,8 @@ impl DockView {
             settings_panel: None,
             pending_combo_callback: None,
             last_scale_factor: 1.0,
+            topmost: None,
+            window_ready: false,
             logical_width: width,
             logical_height: f32::from(initial_bounds.size.height),
             initial_bounds,
@@ -382,6 +403,7 @@ impl DockView {
         // GPUI may re-apply the window backdrop when it is first shown; clear it again
         // so the empty part of the envelope stays transparent instead of a dark ghost.
         let initial_bounds = self.initial_bounds;
+        let weak_ready = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
                 cx.background_executor()
@@ -396,6 +418,12 @@ impl DockView {
                 if let Ok(Some(target)) = target {
                     chrome::set_window_rect_now(target, initial_bounds);
                 }
+                weak_ready
+                    .update(cx, |this, cx| {
+                        this.window_ready = true;
+                        cx.notify();
+                    })
+                    .ok();
             })
             .detach();
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
@@ -420,11 +448,41 @@ impl DockView {
             true
         });
 
-        let start_expanded = self
-            .config
-            .borrow()
-            .get_bool(&["window", "expanded"])
-            .unwrap_or(false);
+        for input in self.plugins.iter().flat_map(|plugin| plugin.inputs()) {
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |this: &mut DockView, input, event: &InputEvent, _window, cx| {
+                    for plugin in this.plugins.iter_mut() {
+                        if plugin.inputs().contains(input) {
+                            plugin.input_event(input, event, cx);
+                        }
+                    }
+                    this.save_config();
+                    cx.notify();
+                },
+            );
+            self.subscriptions.push(subscription);
+        }
+
+        let (theme, accent, start_expanded) = {
+            let config = self.config.borrow();
+            let text = |key| {
+                config
+                    .get(&["app", key])
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            (
+                text("theme"),
+                text("accent"),
+                config.get_bool(&["app", "start_expanded"]).unwrap_or(false),
+            )
+        };
+        if theme.is_some() || accent.is_some() {
+            self.apply_theme(theme.as_deref(), accent.as_deref(), None, None, cx);
+        }
+        widgets::sync_input_theme(theme.as_deref() == Some("light"), cx);
         if start_expanded && !self.plugins.is_empty() {
             self.pending_initial_expand = true;
             cx.notify();
@@ -556,7 +614,8 @@ impl DockView {
 
     fn start_reveal(&mut self, to: f32, cx: &mut Context<Self>) {
         let from = self.visual_height;
-        if cx.reduce_motion() || (to - from).abs() < 0.5 {
+        let animations = self.config.borrow().get_bool(&["app", "animations"]);
+        if !animations.unwrap_or(true) || cx.reduce_motion() || (to - from).abs() < 0.5 {
             self.visual_height = to;
             self.reveal = None;
             self.animating = false;
@@ -611,22 +670,95 @@ impl DockView {
         }
     }
 
-    fn pill_enabled(&self, plugin_id: &str) -> bool {
+    pub fn pill_enabled(&self, plugin_id: &str) -> bool {
         self.config
             .borrow()
             .get_bool(&["window", "pills", plugin_id])
             .unwrap_or(false)
     }
 
-    fn set_pill_enabled(&mut self, plugin_id: &str, enabled: bool) {
+    pub fn set_pill_enabled(&mut self, plugin_id: &str, enabled: bool) {
         self.config
             .borrow_mut()
             .set(&["window", "pills", plugin_id], Value::Bool(enabled));
         self.save_config();
     }
 
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_panel = Some(SettingsPanelState::new(
+            &self.plugins,
+            &self.config.borrow(),
+            window,
+            cx,
+        ));
+        cx.notify();
+    }
+
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_panel = None;
+        // Leaving the page must not drop a value that is still being typed.
+        if let Some(panel) = self.settings_panel.take() {
+            for (plugin_id, key) in panel.field_keys() {
+                if let Some(text) = panel.field_text(plugin_id, key, cx) {
+                    self.apply_plugin_setting(plugin_id, key, &text, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_plugin_setting(
+        &mut self,
+        plugin_id: &'static str,
+        key: &'static str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
+            let Some(field) = plugin.settings_fields().into_iter().find(|f| f.key == key) else {
+                return;
+            };
+            let value = match field.kind {
+                SettingKind::Int => match text.trim().parse::<f64>() {
+                    Ok(n) => Value::from(n.clamp(field.minimum, field.maximum) as i64),
+                    Err(_) => return,
+                },
+                _ => Value::String(text.to_string()),
+            };
+            plugin.apply_settings(&[(key, value)], cx);
+        }
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn tile_enabled(&self, plugin_id: &str) -> bool {
+        self.config
+            .borrow()
+            .get_bool(&["window", "tiles", plugin_id])
+            .unwrap_or(true)
+    }
+
+    pub fn set_tile_enabled(&mut self, plugin_id: &str, enabled: bool, cx: &mut Context<Self>) {
+        self.config
+            .borrow_mut()
+            .set(&["window", "tiles", plugin_id], Value::Bool(enabled));
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn move_plugin(&mut self, plugin_id: &str, down: bool, cx: &mut Context<Self>) {
+        let Some(from) = self.plugins.iter().position(|p| p.id() == plugin_id) else {
+            return;
+        };
+        let to = if down { from + 1 } else { from.wrapping_sub(1) };
+        if to >= self.plugins.len() {
+            return;
+        }
+        self.plugins.swap(from, to);
+        let order = self.plugins.iter().map(|p| Value::from(p.id())).collect();
+        self.config
+            .borrow_mut()
+            .set(&["window", "order"], Value::Array(order));
+        self.save_config();
         cx.notify();
     }
 
@@ -705,6 +837,7 @@ impl DockView {
             bg.a = alpha as f32;
         }
         theme::set_config_overrides(colors, Default::default(), Default::default());
+        widgets::sync_input_theme(theme_name == "light", cx);
         cx.notify();
     }
 
@@ -748,10 +881,9 @@ impl DockView {
         let mut total = 0.0;
         let mut count = 0;
         for plugin in &self.plugins {
-            if let Some(id) = active {
-                if plugin.id() != id {
-                    continue;
-                }
+            let shown = active.map_or_else(|| self.tile_enabled(plugin.id()), |id| plugin.id() == id);
+            if !shown {
+                continue;
             }
             total += Self::tile_height(plugin.as_ref());
             count += 1;
@@ -897,11 +1029,21 @@ impl DockView {
 
     fn click_pill(&mut self, plugin_id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         // A pill always leaves Settings for that plugin, never toggles it shut.
-        let left_settings = self.settings_panel.take().is_some();
-        if !left_settings && self.expanded && self.active_plugin == Some(plugin_id) {
+        let left_settings = self.settings_panel.is_some();
+        if left_settings {
+            self.close_settings(cx);
+        }
+        let show_all = self
+            .config
+            .borrow()
+            .get(&["app", "pill_action"])
+            .and_then(Value::as_str)
+            == Some("all");
+        let target = (!show_all).then_some(plugin_id);
+        if !left_settings && self.expanded && self.active_plugin == target {
             self.collapse(window, cx);
         } else {
-            self.active_plugin = Some(plugin_id);
+            self.active_plugin = target;
             self.expand(window, cx);
         }
     }
@@ -1096,16 +1238,30 @@ impl DockView {
         cx.open_window(options, move |window, cx| {
             let focus_handle = cx.focus_handle();
             window.focus(&focus_handle, cx);
-            cx.new(|_| MenuView {
-                items,
-                query: String::new(),
-                searchable,
-                focus_handle,
-                search_focused: false,
-                dock_window,
-                activation_subscription: None,
-                has_been_active: false,
-                closed: false,
+            let search = searchable.then(|| widgets::new_input("Type to search", "", window, cx));
+            cx.new(|cx| {
+                let search_subscription = search.as_ref().map(|input| {
+                    cx.subscribe_in(
+                        input,
+                        window,
+                        |this: &mut MenuView, _, event: &InputEvent, window, cx| match event {
+                            InputEvent::Change => cx.notify(),
+                            InputEvent::PressEnter { .. } => this.activate_first(window, cx),
+                            _ => {}
+                        },
+                    )
+                });
+                MenuView {
+                    items,
+                    search,
+                    _search_subscription: search_subscription,
+                    focus_handle,
+                    search_focused: false,
+                    dock_window,
+                    activation_subscription: None,
+                    has_been_active: false,
+                    closed: false,
+                }
             })
         })
         .detach_and_log_err(cx);
@@ -1143,23 +1299,6 @@ impl DockView {
                 }
             }
         }
-        cx.notify();
-    }
-
-    pub fn plugin_key_input(
-        &mut self,
-        plugin_id: &'static str,
-        event: &gpui::KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(plugin) = self
-            .plugins
-            .iter_mut()
-            .find(|plugin| plugin.id() == plugin_id)
-        {
-            plugin.text_input(event, cx);
-        }
-        self.save_config();
         cx.notify();
     }
 
@@ -1288,13 +1427,21 @@ impl DockView {
             bar
         };
 
-        let mut details = div().flex().items_center().gap(px(8.)).h(px(18.));
+        let mut details = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(18.))
+            .font_family(font::PILL_FAMILY())
+            .font_weight(font::DETAIL_WEIGHT())
+            .text_size(px(10.));
         if !summary.subtext.is_empty() {
             let value = summary.subtext_value.clone();
             let mut label = div()
                 .id("header-subtext")
                 .text_size(px(10.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_family(font::PILL_FAMILY())
+                .font_weight(font::DETAIL_WEIGHT())
                 .text_color(color::TEXT_SECONDARY())
                 .child(summary.subtext.clone());
             if !value.is_empty() {
@@ -1352,7 +1499,8 @@ impl DockView {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(font::PILL_FAMILY())
+                            .font_weight(font::DETAIL_WEIGHT())
                             .text_color(color::TEXT_SECONDARY())
                             .child(temperature.clone()),
                     ),
@@ -1373,7 +1521,8 @@ impl DockView {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(font::PILL_FAMILY())
+                            .font_weight(font::DETAIL_WEIGHT())
                             .text_color(color::TEXT_SECONDARY())
                             .child(down.clone()),
                     ),
@@ -1392,7 +1541,8 @@ impl DockView {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(font::PILL_FAMILY())
+                            .font_weight(font::DETAIL_WEIGHT())
                             .text_color(color::TEXT_SECONDARY())
                             .child(up.clone()),
                     ),
@@ -1403,7 +1553,8 @@ impl DockView {
             let mut label = div()
                 .id("header-currency")
                 .text_size(px(10.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_family(font::PILL_FAMILY())
+                .font_weight(font::DETAIL_WEIGHT())
                 .text_color(color::TEXT_SECONDARY())
                 .child(summary.currency.clone());
             if !value.is_empty() {
@@ -1505,7 +1656,9 @@ impl DockView {
         let ids: Vec<&'static str> = self
             .plugins
             .iter()
-            .filter(|plugin| active.is_none_or(|id| plugin.id() == id))
+            .filter(|plugin| {
+                active.map_or_else(|| self.tile_enabled(plugin.id()), |id| plugin.id() == id)
+            })
             .map(|plugin| plugin.id())
             .collect();
         let mut tiles = Vec::new();
@@ -1626,8 +1779,9 @@ impl DockView {
                 if !this.expanded {
                     this.toggle_expand(window, cx);
                 }
-                this.settings_panel = Some(SettingsPanelState::new());
-                cx.notify();
+                if this.settings_panel.is_none() {
+                    this.open_settings(window, cx);
+                }
             }));
 
         div()
@@ -1761,8 +1915,8 @@ fn menu_height(items: &[ContextMenuItem]) -> f32 {
 
 struct MenuView {
     items: Vec<ContextMenuItem>,
-    query: String,
-    searchable: bool,
+    search: Option<gpui::Entity<InputState>>,
+    _search_subscription: Option<Subscription>,
     focus_handle: FocusHandle,
     search_focused: bool,
     dock_window: WindowHandle<DockView>,
@@ -1802,6 +1956,25 @@ impl MenuView {
         self.remove_after_hide(window, cx);
     }
 
+    fn query(&self, cx: &App) -> String {
+        self.search
+            .as_ref()
+            .map(|input| input.read(cx).value().to_lowercase())
+            .unwrap_or_default()
+    }
+
+    fn activate_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = ranked_menu_items(&self.items, &self.query(cx))
+            .into_iter()
+            .find_map(|index| {
+                let item = &self.items[index];
+                (!item.disabled).then(|| item.command.clone()).flatten()
+            });
+        if let Some(command) = command {
+            self.activate(command, window, cx);
+        }
+    }
+
     fn activate(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
@@ -1834,19 +2007,18 @@ impl Render for MenuView {
                     }
                 }));
         }
-        if self.searchable && !self.search_focused {
+        if let Some(search) = self.search.clone().filter(|_| !self.search_focused) {
             self.search_focused = true;
-            let focus_handle = self.focus_handle.clone();
             // The focus node is registered while this frame paints, so focusing
             // now is a no-op. Defer until the searchable menu can receive keys.
             cx.on_next_frame(window, move |this, window, cx| {
                 if !this.closed {
-                    focus_handle.focus(window, cx);
+                    search.update(cx, |input, cx| input.focus(window, cx));
                 }
             });
         }
 
-        let query = self.query.to_lowercase();
+        let query = self.query(cx);
         let mut panel = div()
             .id("menu-scroll")
             .size_full()
@@ -1862,73 +2034,11 @@ impl Render for MenuView {
             .font_family(font::FAMILY())
             .text_color(color::TEXT_PRIMARY())
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if !this.searchable {
-                    return;
-                }
-                let key = event.keystroke.key.as_str();
-                let mods = &event.keystroke.modifiers;
-                match key {
-                    "escape" => this.close(window, cx),
-                    "backspace" => {
-                        this.query.pop();
-                        cx.notify();
-                    }
-                    "enter" => {
-                        let query = this.query.to_lowercase();
-                        let command =
-                            ranked_menu_items(&this.items, &query)
-                                .into_iter()
-                                .find_map(|index| {
-                                    let item = &this.items[index];
-                                    if item.disabled {
-                                        None
-                                    } else {
-                                        item.command.clone()
-                                    }
-                                });
-                        if let Some(command) = command {
-                            this.activate(command, window, cx);
-                        }
-                    }
-                    _ => {
-                        if mods.control || mods.platform || mods.alt {
-                            return;
-                        }
-                        // GPUI puts the typed glyph in key_char ("A", " ") and the
-                        // key name in key ("a", "space"). Reading key drops shifted
-                        // characters and never sees a focused target.
-                        if let Some(text) = event.keystroke.key_char.as_deref() {
-                            if !text.is_empty() && !text.chars().any(|ch| ch.is_control()) {
-                                this.query.push_str(text);
-                                cx.notify();
-                            }
-                        }
-                    }
-                }
-            }));
-        if self.searchable {
-            let hint = if self.query.is_empty() {
-                "Type to search".to_string()
-            } else {
-                self.query.clone()
-            };
-            panel = panel.child(
-                div()
-                    .h(px(26.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .text_size(font::MENU_SIZE())
-                    .text_color(if self.query.is_empty() {
-                        color::TEXT_MUTED()
-                    } else {
-                        color::TEXT_PRIMARY()
-                    })
-                    .child(hint),
-            );
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)));
+        if let Some(search) = &self.search {
+            panel = panel.child(div().px(px(4.)).pb(px(2.)).child(widgets::text_field(search)));
         }
-        let visible: Vec<usize> = if self.searchable && !query.is_empty() {
+        let visible: Vec<usize> = if !query.is_empty() {
             ranked_menu_items(&self.items, &query)
         } else {
             (0..self.items.len()).collect()
@@ -2003,6 +2113,14 @@ impl Render for DockView {
             self.expand(window, cx);
         }
         self.advance_reveal(window);
+        for plugin in self.plugins.iter_mut() {
+            plugin.sync_inputs(window, cx);
+        }
+        let topmost = self.config.borrow().get_bool(&["app", "always_on_top"]) == Some(true);
+        if self.window_ready && self.topmost != Some(topmost) {
+            chrome::set_topmost(window, topmost);
+            self.topmost = Some(topmost);
+        }
         let upward = self.expanded_upward;
         let visual_height = self.visual_height.max(COLLAPSED_HEIGHT);
         let width = self.logical_width;
@@ -2097,12 +2215,7 @@ impl Render for DockView {
         if self.shows_content() {
             let tiles = self.render_tiles(cx);
             let content: AnyElement = if self.settings_panel.is_some() {
-                render_settings_panel(
-                    self.settings_panel.as_mut().unwrap(),
-                    Rc::clone(&self.config),
-                    &self.plugins,
-                    cx,
-                )
+                render_settings_panel(self, Rc::clone(&self.config), cx)
             } else {
                 div().children(tiles).into_any_element()
             };

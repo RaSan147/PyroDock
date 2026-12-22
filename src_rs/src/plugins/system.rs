@@ -8,8 +8,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context};
 use sysinfo::{Networks, System};
 
-use crate::plugin::{Header, Plugin, SettingField, Status, format_rate, rjust_figure};
-use serde_json::Value;
+use crate::plugin::{Header, Plugin, Status, format_rate, rjust_figure};
 use crate::theme::color;
 use crate::widgets;
 use crate::window::DockView;
@@ -273,18 +272,6 @@ impl Plugin for SystemPlugin {
         }
     }
 
-    fn settings_fields(&self) -> Vec<SettingField> {
-        vec![SettingField::float(
-            "sample_interval_seconds",
-            "Sample interval",
-            0.25,
-            5.0,
-            0.25,
-            widgets::SAMPLE_INTERVAL.as_secs_f64(),
-        )]
-    }
-
-    fn apply_settings(&mut self, _values: &[(&str, Value)], _cx: &mut Context<DockView>) {}
 }
 
 fn nice_network_scale(peak_bps: f64) -> f64 {

@@ -17,6 +17,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 raw-window-handle = "0.6"
 obws = "0.15"
+gpui-component = "1.1.0"
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"

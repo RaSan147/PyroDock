@@ -23,14 +23,13 @@ use std::rc::Rc;
 
 use crate::config::Config;
 use crate::plugin::Plugin;
-use gpui::FocusHandle;
+use gpui::{App, Window};
 
 pub fn all(
     config: Rc<RefCell<Config>>,
     runtime: &tokio::runtime::Handle,
-    focus_handle: FocusHandle,
-    obs_url_focus: FocusHandle,
-    obs_key_focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Vec<Box<dyn Plugin>> {
     let mut plugins: Vec<Box<dyn Plugin>> = vec![
         Box::new(battery::BatteryPlugin::new(
@@ -48,10 +47,10 @@ pub fn all(
         Box::new(obs::ObsPlugin::new(
             config.clone(),
             runtime,
-            obs_url_focus,
-            obs_key_focus,
+            window,
+            cx,
         )),
-        Box::new(currency::CurrencyPlugin::new(config.clone(), focus_handle)),
+        Box::new(currency::CurrencyPlugin::new(config.clone(), window, cx)),
         Box::new(display::DisplayPlugin::new()),
     ];
     plugins.sort_by_key(|plugin| (plugin.priority(), plugin.id()));
