@@ -6,7 +6,7 @@ from collections import deque
 from PySide6.QtCore import QSize, Slot
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...core.sampler import PeriodicSampler
 from ...ui.chart import HISTORY_LENGTH, SAMPLE_INTERVAL_SECONDS, HistoryChart
 from ...ui.icons import get_icon
@@ -78,11 +78,17 @@ class NetworkRates(QWidget):
 
 
 class SystemHistory(QWidget):
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        sample_interval: float = SAMPLE_INTERVAL_SECONDS,
+    ):
         super().__init__(parent)
         self.setFixedHeight(138)
         self.setAccessibleName("CPU, RAM, and network usage history")
         self.setToolTip("CPU, RAM, and network usage over approximately one minute")
+        self._sample_interval = sample_interval
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -90,14 +96,14 @@ class SystemHistory(QWidget):
             [("CPU", Colors.ACCENT), ("RAM", Colors.WARNING)],
             "0–100%",
             history_len=HISTORY_LENGTH,
-            sample_interval=SAMPLE_INTERVAL_SECONDS,
+            sample_interval=sample_interval,
             parent=self,
         )
         self._network_chart = HistoryChart(
             [("DOWN", Colors.SUCCESS), ("UP", Colors.ACCENT)],
             f"max {_format_rate(1024)}",
             history_len=HISTORY_LENGTH,
-            sample_interval=SAMPLE_INTERVAL_SECONDS,
+            sample_interval=sample_interval,
             parent=self,
         )
         layout.addWidget(self._usage_chart)
@@ -105,6 +111,15 @@ class SystemHistory(QWidget):
 
     def sizeHint(self) -> QSize:
         return QSize(200, 138)
+
+    def set_sample_interval(self, interval: float) -> None:
+        self._sample_interval = interval
+        self._usage_chart.set_sample_interval(interval)
+        self._network_chart.set_sample_interval(interval)
+
+    def retheme(self) -> None:
+        self._usage_chart.set_series_colors([Colors.ACCENT, Colors.WARNING])
+        self._network_chart.set_series_colors([Colors.SUCCESS, Colors.ACCENT])
 
     def set_samples(
         self, samples: list[tuple[float, int, float, float, float]]
@@ -144,14 +159,55 @@ class SystemPlugin(Plugin):
         )
         self._chart: SystemHistory | None = None
         self._network_rates: NetworkRates | None = None
+        self._interval = float(
+            ctx.config.get("sample_interval_seconds", default=SAMPLE_INTERVAL_SECONDS)
+        )
         self._sampler = PeriodicSampler(
             self._sample,
-            SAMPLE_INTERVAL_SECONDS,
+            self._interval,
             "system-monitor",
             self,
         )
         self._sampler.sample_ready.connect(self._apply_sample)
         self._sampler.start()
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "sample_interval_seconds",
+                "Sample interval",
+                "float",
+                "How often system metrics are sampled.",
+                minimum=0.25,
+                maximum=5.0,
+                step=0.25,
+                default=SAMPLE_INTERVAL_SECONDS,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        interval = float(values.get("sample_interval_seconds", self._interval))
+        if interval != self._interval:
+            self._set_interval(interval)
+
+    def retheme(self) -> None:
+        if self._chart is not None:
+            self._chart.retheme()
+
+    def _set_interval(self, interval: float) -> None:
+        self._interval = interval
+        self._sampler.stop()
+        self._sampler = PeriodicSampler(
+            self._sample,
+            interval,
+            "system-monitor",
+            self,
+        )
+        self._sampler.sample_ready.connect(self._apply_sample)
+        self._sampler.start()
+        if self._chart is not None:
+            self._chart.set_sample_interval(interval)
 
     def create_tile(self) -> Tile:
         tile = Tile(self.icon)
@@ -159,7 +215,7 @@ class SystemPlugin(Plugin):
         tile.action("refresh", "Refresh now", self._refresh)
         self._network_rates = NetworkRates()
         tile.set_subtitle_widget(self._network_rates)
-        self._chart = SystemHistory()
+        self._chart = SystemHistory(sample_interval=self._interval)
         tile.add_detail_widget(self._chart)
         self._tile = tile
         if self._history:

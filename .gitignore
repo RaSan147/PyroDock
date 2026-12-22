@@ -10,5 +10,8 @@ config.tmp.json
 /config.py.json
 /src_rs/config.rs.json
 /.check_target
-src_py/battray_history.ini
 src_py/config.py.json
+src_py/battray_history.ini
+/local_ref.tmp
+battray_history.ini
+/local_ref

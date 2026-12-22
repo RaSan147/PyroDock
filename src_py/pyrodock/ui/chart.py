@@ -6,8 +6,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
+
+from .theme import Colors
 
 Sample = tuple[float, float]
 HISTORY_LENGTH = 120
@@ -74,6 +76,7 @@ class HistoryChart(QWidget):
         self._hover_series: GraphSeries | None = None
         self._hover_value = 0.0
         self._hover_wall = 0.0
+        self._show_fills = True
 
         self._animation_timer = QTimer(self)
         self._animation_timer.timeout.connect(self.update)
@@ -116,6 +119,25 @@ class HistoryChart(QWidget):
         self._scale_label = label
         self.update()
 
+    def set_sample_interval(self, interval: float) -> None:
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError("Sample interval must be a positive finite number")
+        self._sample_interval = float(interval)
+        self.update()
+
+    def set_series_colors(self, colors: Sequence[str]) -> None:
+        if len(colors) != len(self._series):
+            raise ValueError("Expected one color per series")
+        self._series = tuple(
+            GraphSeries(series.label, str(color), series.samples)
+            for series, color in zip(self._series, colors)
+        )
+        self.update()
+
+    def set_show_fills(self, show: bool) -> None:
+        self._show_fills = bool(show)
+        self.update()
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -123,19 +145,18 @@ class HistoryChart(QWidget):
 
         font_metrics = painter.fontMetrics()
         legend_x = 2
+        painter.setPen(QColor(Colors.TEXT_SECONDARY))
         for series in self._series:
-            painter.setPen(QColor(series.color))
             painter.drawText(legend_x, 11, series.label)
             legend_x += font_metrics.horizontalAdvance(series.label) + 12
 
-        painter.setPen(QColor(160, 165, 180))
         painter.drawText(
             self.width() - 3 - font_metrics.horizontalAdvance(self._scale_label),
             11,
             self._scale_label,
         )
 
-        painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        painter.setPen(QPen(QColor(Colors.GRID), 1))
         for fraction in (0.0, 0.25, 0.5, 0.75, 1.0):
             y = plot.bottom() - plot.height() * fraction
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
@@ -160,8 +181,8 @@ class HistoryChart(QWidget):
                 font_metrics,
             )
 
-    @staticmethod
     def _draw_series(
+        self,
         painter: QPainter,
         plot: QRectF,
         series: GraphSeries,
@@ -174,8 +195,7 @@ class HistoryChart(QWidget):
 
         span = (history_len - 1) * sample_interval
         start_time = display_time - span
-        path = QPainterPath()
-        started = False
+        points: list[QPointF] = []
         width = plot.width()
         for timestamp, value in series.samples:
             if timestamp > display_time:
@@ -183,15 +203,13 @@ class HistoryChart(QWidget):
             if timestamp < start_time:
                 continue
             ratio = (timestamp - start_time) / span
-            point = QPointF(
-                plot.left() + width * ratio,
-                plot.bottom() - plot.height() * max(0.0, min(100.0, value)) / 100.0,
+            points.append(
+                QPointF(
+                    plot.left() + width * ratio,
+                    plot.bottom()
+                    - plot.height() * max(0.0, min(100.0, value)) / 100.0,
+                )
             )
-            if started:
-                path.lineTo(point)
-            else:
-                path.moveTo(point)
-                started = True
 
         endpoint_value = interpolate_delayed_value(series.samples, display_time)
         if endpoint_value is None:
@@ -201,14 +219,49 @@ class HistoryChart(QWidget):
             plot.bottom()
             - plot.height() * max(0.0, min(100.0, endpoint_value)) / 100.0,
         )
-        if started:
-            path.lineTo(endpoint)
-        else:
-            path.moveTo(endpoint)
+        if not points:
+            points.append(endpoint)
+        elif points[-1] != endpoint:
+            points.append(endpoint)
 
-        painter.setPen(QPen(QColor(series.color), 2.0))
+        if self._show_fills and len(points) > 1:
+            fill = QPainterPath()
+            fill.moveTo(points[0])
+            for point in points[1:]:
+                fill.lineTo(point)
+            fill.lineTo(QPointF(points[-1].x(), plot.bottom()))
+            fill.lineTo(QPointF(points[0].x(), plot.bottom()))
+            fill.closeSubpath()
+            gradient = QLinearGradient(
+                points[0].x(), plot.top(), points[0].x(), plot.bottom()
+            )
+            fill_color = QColor(series.color)
+            fill_color.setAlpha(55)
+            clear_color = QColor(series.color)
+            clear_color.setAlpha(0)
+            gradient.setColorAt(0.0, fill_color)
+            gradient.setColorAt(1.0, clear_color)
+            painter.setBrush(gradient)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPath(fill)
+
+        path = QPainterPath()
+        path.moveTo(points[0])
+        for point in points[1:]:
+            path.lineTo(point)
+
+        glow_color = QColor(series.color)
+        glow_color.setAlpha(45)
+        painter.setPen(QPen(glow_color, 5.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+
+        painter.setPen(QPen(QColor(series.color), 2.0))
+        painter.drawPath(path)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(series.color))
+        painter.drawEllipse(endpoint, 3.0, 3.0)
 
     def _draw_hover(
         self,
@@ -250,12 +303,12 @@ class HistoryChart(QWidget):
         if ty < 2:
             ty = plot.bottom() + 6
 
-        painter.setPen(QPen(QColor(255, 255, 255, 60), 1))
-        painter.setBrush(QColor(18, 21, 28, 230))
+        painter.setPen(QPen(QColor(Colors.POPUP_BORDER), 1))
+        painter.setBrush(QColor(Colors.POPUP_BG))
         painter.drawRoundedRect(
             QRectF(tx, ty, text_width, text_height), 5.0, 5.0
         )
-        painter.setPen(QColor(series.color))
+        painter.setPen(QColor(Colors.TEXT_PRIMARY))
         bold = QFont()
         bold.setBold(True)
         painter.setFont(bold)
@@ -265,6 +318,7 @@ class HistoryChart(QWidget):
             text,
         )
         painter.setFont(QFont())
+        painter.setPen(QColor(series.color))
 
     def _sample_at_x(self, x: float):
         if not self._series:

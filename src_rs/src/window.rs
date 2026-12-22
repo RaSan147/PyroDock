@@ -10,13 +10,15 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size, svg,
 };
+use gpui_component::input::{Escape, InputEvent, InputState};
 use serde_json::Value;
 
 use crate::chrome;
 use crate::config::Config;
 use crate::icons::icon_path;
-use crate::plugin::{MenuEntry, Plugin, Status};
-use crate::theme::{color, font, radius};
+use crate::plugin::{MenuEntry, Plugin, SettingKind, Status};
+use crate::settings::{render_settings_panel, SettingsPanelState};
+use crate::theme::{self, color, font, radius};
 use crate::widgets::{self, icon_box};
 
 pub const COLLAPSED_HEIGHT: f32 = 50.0;
@@ -45,6 +47,7 @@ enum MenuCommand {
     TogglePill(&'static str),
     ToggleExpand,
     Quit,
+    ComboSelect(String),
 }
 
 #[derive(Clone)]
@@ -82,9 +85,17 @@ struct SliderDrag {
     value: i32,
 }
 
+/// Grip drag: pointer position and dock size when the button went down.
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    start: Point<Pixels>,
+    width: f32,
+    height: f32,
+}
+
 pub struct DockView {
     config: Rc<RefCell<Config>>,
-    plugins: Vec<Box<dyn Plugin>>,
+    pub(crate) plugins: Vec<Box<dyn Plugin>>,
     expanded: bool,
     expanded_upward: bool,
     /// Last full-dock expand height. A pill opening one plugin must not replace this.
@@ -95,7 +106,7 @@ pub struct DockView {
     /// Height of the visible content layer inside the fixed window envelope.
     visual_height: f32,
     reveal: Option<Reveal>,
-    settle_pending: bool,
+    resize_drag: Option<ResizeDrag>,
     active_plugin: Option<&'static str>,
     dock_window: Option<WindowHandle<DockView>>,
     menu_window_count: usize,
@@ -106,8 +117,16 @@ pub struct DockView {
     pending_initial_expand: bool,
     /// Set while the expand/collapse geometry animation is running.
     animating: bool,
+    /// Settings panel state; when Some, the settings page is shown instead of tiles.
+    pub(crate) settings_panel: Option<SettingsPanelState>,
+    /// Callback invoked when a setting combo menu selection is made.
+    pending_combo_callback: Option<Box<dyn Fn(&mut DockView, &mut Context<Self>, String)>>,
     /// Scale factor last seen for this window, used to detect monitor DPI changes.
     last_scale_factor: f32,
+    /// Topmost state currently applied to the native window.
+    topmost: Option<bool>,
+    /// Set once the deferred window setup has run; it would undo earlier changes.
+    window_ready: bool,
     /// Logical width the dock should keep when it is moved between monitors.
     logical_width: f32,
     logical_height: f32,
@@ -182,40 +201,21 @@ pub fn restore_geometry(config: &Config, cx: &App) -> (Bounds<Pixels>, f32, Opti
     )
 }
 
-/// Tallest expanded state the dock may need; the fixed window envelope covers it
-/// so expand/collapse never has to move the native window.
-pub fn envelope_height(plugins: &[Box<dyn Plugin>], expanded_height: f32) -> f32 {
-    let mut total = 0.0;
-    let mut count = 0;
-    for plugin in plugins {
-        total += TILE_BASE_HEIGHT + plugin.detail_height();
-        count += 1;
-    }
-    if count > 1 {
-        total += (count - 1) as f32 * TILE_GAP;
-    }
-    (COLLAPSED_HEIGHT + total + 6.0 + FOOTER_HEIGHT)
-        .max(MIN_EXPANDED_HEIGHT)
-        .max(expanded_height)
-}
-
 /// Place the fixed envelope around the collapsed mini-dock and choose the
 /// expansion direction from where the mini actually sits.
 pub fn initial_window_layout(
     anchor: Bounds<Pixels>,
-    envelope: f32,
     area: Bounds<Pixels>,
 ) -> (bool, Bounds<Pixels>) {
     let x = f32::from(anchor.origin.x);
     let y = f32::from(anchor.origin.y);
-    let width = f32::from(anchor.size.width);
     let area_top = f32::from(area.origin.y);
     let area_bottom = area_top + f32::from(area.size.height);
     let space_below = area_bottom - y;
     let space_above = y + COLLAPSED_HEIGHT - area_top;
     let upward = space_above > space_below;
     let available = if upward { space_above } else { space_below };
-    let height = envelope.min(available).max(COLLAPSED_HEIGHT);
+    let height = available.max(COLLAPSED_HEIGHT);
     let top = if upward {
         y + COLLAPSED_HEIGHT - height
     } else {
@@ -223,30 +223,30 @@ pub fn initial_window_layout(
     };
     (
         upward,
-        Bounds::new(point(px(x), px(top)), size(px(width), px(height))),
+        Bounds::new(point(px(x), px(top)), size(px(MAX_WIDTH), px(height))),
     )
 }
 
 fn envelope_bounds(anchor: Bounds<Pixels>, height: f32, upward: bool) -> Bounds<Pixels> {
     let x = f32::from(anchor.origin.x);
     let y = f32::from(anchor.origin.y);
-    let width = f32::from(anchor.size.width);
     let top = if upward {
         y + COLLAPSED_HEIGHT - height
     } else {
         y
     };
-    Bounds::new(point(px(x), px(top)), size(px(width), px(height)))
+    Bounds::new(point(px(x), px(top)), size(px(MAX_WIDTH), px(height)))
 }
 
 impl DockView {
     pub fn new(
         cx: &mut Context<Self>,
         config: Rc<RefCell<Config>>,
-        plugins: Vec<Box<dyn Plugin>>,
+        mut plugins: Vec<Box<dyn Plugin>>,
         expanded_height: f32,
         initial_upward: bool,
         initial_bounds: Bounds<Pixels>,
+        width: f32,
         hotkey_queue: Arc<Mutex<Vec<i32>>>,
     ) -> Self {
         cx.spawn(async move |this, cx| {
@@ -268,7 +268,10 @@ impl DockView {
                     for plugin in dock.plugins.iter_mut() {
                         plugin.tick(cx);
                     }
-                    if !dock.animating && !chrome::is_native_resizing() {
+                    if !dock.animating
+                        && dock.resize_drag.is_none()
+                        && !chrome::is_native_resizing()
+                    {
                         dock.save_config();
                     }
                     cx.notify();
@@ -349,6 +352,20 @@ impl DockView {
         }
         let expanded_height_manual = saved_manual.unwrap_or(first_launch);
 
+        let order: Vec<String> = config
+            .borrow()
+            .get(&["window", "order"])
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        // Stable: plugins missing from the saved order keep their default position.
+        plugins.sort_by_key(|plugin| {
+            order
+                .iter()
+                .position(|id| id == plugin.id())
+                .unwrap_or(usize::MAX)
+        });
+
         Self {
             config,
             plugins,
@@ -359,7 +376,7 @@ impl DockView {
             layout_height: expanded_height,
             visual_height: COLLAPSED_HEIGHT,
             reveal: None,
-            settle_pending: false,
+            resize_drag: None,
             active_plugin: None,
             dock_window: None,
             menu_window_count: 0,
@@ -368,8 +385,12 @@ impl DockView {
             subscriptions: Vec::new(),
             pending_initial_expand: false,
             animating: false,
+            settings_panel: None,
+            pending_combo_callback: None,
             last_scale_factor: 1.0,
-            logical_width: DEFAULT_WIDTH,
+            topmost: None,
+            window_ready: false,
+            logical_width: width,
             logical_height: f32::from(initial_bounds.size.height),
             initial_bounds,
         }
@@ -378,16 +399,11 @@ impl DockView {
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         chrome::configure_window(window, self.initial_bounds);
         self.dock_window = window.window_handle().downcast::<DockView>();
-        chrome::set_resize_state(false, self.expanded_upward);
         self.last_scale_factor = window.scale_factor();
-        self.logical_width = f32::from(self.initial_bounds.size.width);
-        chrome::set_visible_height(
-            (COLLAPSED_HEIGHT * window.scale_factor()).round() as i32,
-            self.expanded_upward,
-        );
         // GPUI may re-apply the window backdrop when it is first shown; clear it again
         // so the empty part of the envelope stays transparent instead of a dark ghost.
         let initial_bounds = self.initial_bounds;
+        let weak_ready = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
                 cx.background_executor()
@@ -402,6 +418,12 @@ impl DockView {
                 if let Ok(Some(target)) = target {
                     chrome::set_window_rect_now(target, initial_bounds);
                 }
+                weak_ready
+                    .update(cx, |this, cx| {
+                        this.window_ready = true;
+                        cx.notify();
+                    })
+                    .ok();
             })
             .detach();
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
@@ -426,11 +448,41 @@ impl DockView {
             true
         });
 
-        let start_expanded = self
-            .config
-            .borrow()
-            .get_bool(&["window", "expanded"])
-            .unwrap_or(false);
+        for input in self.plugins.iter().flat_map(|plugin| plugin.inputs()) {
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |this: &mut DockView, input, event: &InputEvent, _window, cx| {
+                    for plugin in this.plugins.iter_mut() {
+                        if plugin.inputs().contains(input) {
+                            plugin.input_event(input, event, cx);
+                        }
+                    }
+                    this.save_config();
+                    cx.notify();
+                },
+            );
+            self.subscriptions.push(subscription);
+        }
+
+        let (theme, accent, start_expanded) = {
+            let config = self.config.borrow();
+            let text = |key| {
+                config
+                    .get(&["app", key])
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            (
+                text("theme"),
+                text("accent"),
+                config.get_bool(&["app", "start_expanded"]).unwrap_or(false),
+            )
+        };
+        if theme.is_some() || accent.is_some() {
+            self.apply_theme(theme.as_deref(), accent.as_deref(), None, None, cx);
+        }
+        widgets::sync_input_theme(theme.as_deref() == Some("light"), cx);
         if start_expanded && !self.plugins.is_empty() {
             self.pending_initial_expand = true;
             cx.notify();
@@ -492,26 +544,7 @@ impl DockView {
             );
             return;
         }
-        let width = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
-        let height_changed = (height - self.logical_height).abs() > 0.5;
-        self.logical_width = width;
-        self.logical_height = height;
-        if self.expanded && height_changed && chrome::is_native_resizing() {
-            let height = height.max(COLLAPSED_HEIGHT);
-            self.layout_height = height;
-            self.visual_height = height;
-            // A dedicated plugin view is a different size from the full dock.
-            if self.active_plugin.is_none() {
-                self.expanded_height = height;
-                if !self.expanded_height_manual {
-                    self.expanded_height_manual = true;
-                    self.config
-                        .borrow_mut()
-                        .set(&["window", "manual_height"], Value::Bool(true));
-                }
-            }
-        }
+        self.logical_height = f32::from(bounds.size.height);
         self.remember_geometry(window);
         self.remember_display(window, cx);
     }
@@ -543,7 +576,7 @@ impl DockView {
             y_raw
         };
         let y = f64::from(anchor_y);
-        let width = f64::from(f32::from(bounds.size.width));
+        let width = f64::from(self.logical_width);
         let height = f64::from(if self.expanded_height > 0.0 {
             self.expanded_height
         } else {
@@ -569,13 +602,23 @@ impl DockView {
         self.expanded || self.animating
     }
 
+    /// Fill alpha over the glass, collapsed and expanded alike: clear while the
+    /// glass draws the backdrop, the configured opacity otherwise.
+    fn glass_root_alpha(&self, opacity_val: f64) -> f64 {
+        if crate::glass::is_on() {
+            0.0
+        } else {
+            opacity_val.clamp(0.2, 1.0)
+        }
+    }
+
     fn start_reveal(&mut self, to: f32, cx: &mut Context<Self>) {
         let from = self.visual_height;
-        if cx.reduce_motion() || (to - from).abs() < 0.5 {
+        let animations = self.config.borrow().get_bool(&["app", "animations"]);
+        if !animations.unwrap_or(true) || cx.reduce_motion() || (to - from).abs() < 0.5 {
             self.visual_height = to;
             self.reveal = None;
             self.animating = false;
-            self.settle_pending = true;
             return;
         }
         let distance = (to - from).abs();
@@ -604,7 +647,6 @@ impl DockView {
             self.visual_height = reveal.to;
             self.reveal = None;
             self.animating = false;
-            self.settle_pending = true;
         } else {
             self.reveal = Some(Reveal {
                 frame: reveal.frame + 1,
@@ -614,7 +656,7 @@ impl DockView {
         }
     }
 
-    fn save_config(&mut self) {
+    pub(crate) fn save_config(&mut self) {
         {
             let mut config = self.config.borrow_mut();
             config.set(&["window", "expanded"], Value::Bool(self.expanded));
@@ -628,18 +670,207 @@ impl DockView {
         }
     }
 
-    fn pill_enabled(&self, plugin_id: &str) -> bool {
+    pub fn pill_enabled(&self, plugin_id: &str) -> bool {
         self.config
             .borrow()
             .get_bool(&["window", "pills", plugin_id])
             .unwrap_or(false)
     }
 
-    fn set_pill_enabled(&mut self, plugin_id: &str, enabled: bool) {
+    pub fn set_pill_enabled(&mut self, plugin_id: &str, enabled: bool) {
         self.config
             .borrow_mut()
             .set(&["window", "pills", plugin_id], Value::Bool(enabled));
         self.save_config();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_panel = Some(SettingsPanelState::new(
+            &self.plugins,
+            &self.config.borrow(),
+            window,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        // Leaving the page must not drop a value that is still being typed.
+        if let Some(panel) = self.settings_panel.take() {
+            for (plugin_id, key) in panel.field_keys() {
+                if let Some(text) = panel.field_text(plugin_id, key, cx) {
+                    self.apply_plugin_setting(plugin_id, key, &text, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_plugin_setting(
+        &mut self,
+        plugin_id: &'static str,
+        key: &'static str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == plugin_id) {
+            let Some(field) = plugin.settings_fields().into_iter().find(|f| f.key == key) else {
+                return;
+            };
+            let value = match field.kind {
+                SettingKind::Int => match text.trim().parse::<f64>() {
+                    Ok(n) => Value::from(n.clamp(field.minimum, field.maximum) as i64),
+                    Err(_) => return,
+                },
+                _ => Value::String(text.to_string()),
+            };
+            plugin.apply_settings(&[(key, value)], cx);
+        }
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn tile_enabled(&self, plugin_id: &str) -> bool {
+        self.config
+            .borrow()
+            .get_bool(&["window", "tiles", plugin_id])
+            .unwrap_or(true)
+    }
+
+    pub fn set_tile_enabled(&mut self, plugin_id: &str, enabled: bool, cx: &mut Context<Self>) {
+        self.config
+            .borrow_mut()
+            .set(&["window", "tiles", plugin_id], Value::Bool(enabled));
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn move_plugin(&mut self, plugin_id: &str, down: bool, cx: &mut Context<Self>) {
+        let Some(from) = self.plugins.iter().position(|p| p.id() == plugin_id) else {
+            return;
+        };
+        let to = if down { from + 1 } else { from.wrapping_sub(1) };
+        if to >= self.plugins.len() {
+            return;
+        }
+        self.plugins.swap(from, to);
+        let order = self.plugins.iter().map(|p| Value::from(p.id())).collect();
+        self.config
+            .borrow_mut()
+            .set(&["window", "order"], Value::Array(order));
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut config = self.config.borrow_mut();
+        config.set(&["app", "animations"], Value::Bool(enabled));
+        drop(config);
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn set_always_on_top(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut config = self.config.borrow_mut();
+        config.set(&["app", "always_on_top"], Value::Bool(enabled));
+        drop(config);
+        self.save_config();
+        cx.notify();
+    }
+
+    pub fn apply_theme(
+        &mut self,
+        theme: Option<&str>,
+        accent: Option<&str>,
+        opacity: Option<f64>,
+        backdrop: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut config = self.config.borrow_mut();
+        if let Some(t) = theme {
+            config.set(&["app", "theme"], Value::String(t.to_string()));
+        }
+        if let Some(a) = accent {
+            config.set(&["app", "accent"], Value::String(a.to_string()));
+        }
+        if let Some(o) = opacity {
+            config.set(&["app", "opacity"], Value::from(o));
+        }
+        if let Some(b) = backdrop {
+            config.set(&["app", "backdrop"], Value::String(b.to_string()));
+        }
+        let theme_name = config
+            .get(&["app", "theme"])
+            .and_then(|v| v.as_str())
+            .unwrap_or("dark")
+            .to_string();
+        let accent_name = config
+            .get(&["app", "accent"])
+            .and_then(|v| v.as_str())
+            .unwrap_or("blue")
+            .to_string();
+        let opacity_val = config
+            .get(&["app", "opacity"])
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.86);
+        let backdrop_name = config
+            .get(&["app", "backdrop"])
+            .and_then(|v| v.as_str())
+            .unwrap_or("mica")
+            .to_string();
+        drop(config);
+        self.save_config();
+
+        let mut colors = theme::theme_colors(&theme_name);
+        if let Some((_, _, accent_rgba)) = theme::ACCENT_CHOICES
+            .iter()
+            .find(|(k, _, _)| *k == accent_name)
+        {
+            colors.insert("accent".to_string(), *accent_rgba);
+        }
+        if let Some(bg) = colors.get_mut("root_bg") {
+            let alpha = match backdrop_name.to_ascii_lowercase().as_str() {
+                "none" => 0.0,
+                "solid" => opacity_val.clamp(0.2, 1.0),
+                _ => self.glass_root_alpha(opacity_val),
+            };
+            bg.a = alpha as f32;
+        }
+        theme::set_config_overrides(colors, Default::default(), Default::default());
+        widgets::sync_input_theme(theme_name == "light", cx);
+        cx.notify();
+    }
+
+    pub fn open_setting_combo<F>(
+        &mut self,
+        _config_key: &'static str,
+        key: &'static str,
+        choices: Vec<(&'static str, &'static str)>,
+        current: &str,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+        on_select: F,
+    ) where
+        F: Fn(&mut DockView, &mut Context<Self>, String) + 'static,
+    {
+        let _ = key;
+        self.pending_combo_callback = Some(Box::new(on_select));
+        let items: Vec<ContextMenuItem> = choices
+            .into_iter()
+            .map(|(k, v)| {
+                let selected = k == current;
+                ContextMenuItem::action(
+                    if selected {
+                        format!("{v}  ·")
+                    } else {
+                        v.to_string()
+                    },
+                    MenuCommand::ComboSelect(k.to_string()),
+                )
+            })
+            .collect();
+        self.open_menu_window(items, position, window, cx, false);
     }
 
     fn tile_height(plugin: &dyn Plugin) -> f32 {
@@ -650,10 +881,9 @@ impl DockView {
         let mut total = 0.0;
         let mut count = 0;
         for plugin in &self.plugins {
-            if let Some(id) = active {
-                if plugin.id() != id {
-                    continue;
-                }
+            let shown = active.map_or_else(|| self.tile_enabled(plugin.id()), |id| plugin.id() == id);
+            if !shown {
+                continue;
             }
             total += Self::tile_height(plugin.as_ref());
             count += 1;
@@ -669,7 +899,6 @@ impl DockView {
             return;
         }
         let bounds = window.bounds();
-        let width = f32::from(bounds.size.width);
         let y = self.collapsed_anchor_y(bounds);
         let mut upward = self.expanded_upward;
         let content = self.content_height_for(self.active_plugin);
@@ -699,22 +928,23 @@ impl DockView {
         }
         let space = if upward { space_above } else { space_below };
         let target = desired.min(space.max(COLLAPSED_HEIGHT));
+        // The window spans all the room on that side and only moves when the dock
+        // has changed sides or displays; expanding itself never touches it.
+        let envelope = space.max(COLLAPSED_HEIGHT);
         let current_height = f32::from(bounds.size.height);
-        let flipped = upward != previous_upward && current_height > COLLAPSED_HEIGHT + 0.5;
-        if flipped || current_height + 0.5 < target {
+        if upward != previous_upward || (current_height - envelope).abs() > 0.5 {
             let anchor = Bounds::new(
                 point(px(f32::from(bounds.origin.x)), px(y)),
-                size(px(width), px(COLLAPSED_HEIGHT)),
+                size(px(self.logical_width), px(COLLAPSED_HEIGHT)),
             );
-            chrome::set_window_rect(window, envelope_bounds(anchor, target, upward));
-            self.logical_height = target;
+            chrome::set_window_rect(window, envelope_bounds(anchor, envelope, upward));
+            self.logical_height = envelope;
         }
         self.expanded = true;
         self.layout_height = target;
         if self.active_plugin.is_none() {
             self.expanded_height = target;
         }
-        chrome::set_resize_state(true, upward);
         self.start_reveal(target, cx);
         cx.notify();
     }
@@ -724,7 +954,7 @@ impl DockView {
             return;
         }
         self.expanded = false;
-        chrome::set_resize_state(false, self.expanded_upward);
+        self.resize_drag = None;
         self.start_reveal(COLLAPSED_HEIGHT, cx);
         cx.notify();
     }
@@ -740,31 +970,52 @@ impl DockView {
         }
     }
 
-    /// Rect the native window should have when no transition is running: exactly the
-    /// visible dock strip, anchored to the same edge the reveal grows from.
-    fn settle_bounds(&self, window: &Window) -> Option<(chrome::WindowTarget, Bounds<Pixels>)> {
-        // Growing upward has to move the window's top edge, and Windows shows the
-        // stale buffer at the new origin for a frame. Keep the envelope while
-        // collapsed upward so the next expand only changes the clip region.
-        if !self.expanded && self.expanded_upward {
-            return None;
+    fn begin_resize(&mut self, start: Point<Pixels>) {
+        if !self.expanded || self.reveal.is_some() {
+            return;
         }
-        let target = chrome::window_target(window)?;
-        let bounds = window.bounds();
-        let height = self.visual_height.max(COLLAPSED_HEIGHT);
-        let anchor_y = self.collapsed_anchor_y(bounds);
-        let top = if self.expanded_upward {
-            anchor_y + COLLAPSED_HEIGHT - height
-        } else {
-            anchor_y
-        };
-        Some((
-            target,
-            Bounds::new(
-                point(px(f32::from(bounds.origin.x)), px(top)),
-                size(px(f32::from(bounds.size.width)), px(height)),
-            ),
-        ))
+        self.resize_drag = Some(ResizeDrag {
+            start,
+            width: self.logical_width,
+            height: self.visual_height,
+        });
+    }
+
+    fn update_resize(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.resize_drag else { return };
+        let dx = f32::from(position.x - drag.start.x);
+        let mut dy = f32::from(position.y - drag.start.y);
+        if self.expanded_upward {
+            dy = -dy;
+        }
+        let room = f32::from(window.bounds().size.height).max(MIN_EXPANDED_HEIGHT);
+        let width = (drag.width + dx).clamp(MIN_WIDTH, MAX_WIDTH);
+        let height = (drag.height + dy).clamp(MIN_EXPANDED_HEIGHT, room);
+        if width == self.logical_width && height == self.visual_height {
+            return;
+        }
+        self.logical_width = width;
+        if height != self.visual_height {
+            self.layout_height = height;
+            self.visual_height = height;
+            // A dedicated plugin view is a different size from the full dock.
+            if self.active_plugin.is_none() {
+                self.expanded_height = height;
+                self.expanded_height_manual = true;
+                self.config
+                    .borrow_mut()
+                    .set(&["window", "manual_height"], Value::Bool(true));
+            }
+        }
+        cx.notify();
+    }
+
+    fn end_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resize_drag.take().is_some() {
+            self.remember_geometry(window);
+            self.save_config();
+            cx.notify();
+        }
     }
 
     fn toggle_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -777,10 +1028,22 @@ impl DockView {
     }
 
     fn click_pill(&mut self, plugin_id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.expanded && self.active_plugin == Some(plugin_id) {
+        // A pill always leaves Settings for that plugin, never toggles it shut.
+        let left_settings = self.settings_panel.is_some();
+        if left_settings {
+            self.close_settings(cx);
+        }
+        let show_all = self
+            .config
+            .borrow()
+            .get(&["app", "pill_action"])
+            .and_then(Value::as_str)
+            == Some("all");
+        let target = (!show_all).then_some(plugin_id);
+        if !left_settings && self.expanded && self.active_plugin == target {
             self.collapse(window, cx);
         } else {
-            self.active_plugin = Some(plugin_id);
+            self.active_plugin = target;
             self.expand(window, cx);
         }
     }
@@ -975,16 +1238,30 @@ impl DockView {
         cx.open_window(options, move |window, cx| {
             let focus_handle = cx.focus_handle();
             window.focus(&focus_handle, cx);
-            cx.new(|_| MenuView {
-                items,
-                query: String::new(),
-                searchable,
-                focus_handle,
-                search_focused: false,
-                dock_window,
-                activation_subscription: None,
-                has_been_active: false,
-                closed: false,
+            let search = searchable.then(|| widgets::new_input("Type to search", "", window, cx));
+            cx.new(|cx| {
+                let search_subscription = search.as_ref().map(|input| {
+                    cx.subscribe_in(
+                        input,
+                        window,
+                        |this: &mut MenuView, _, event: &InputEvent, window, cx| match event {
+                            InputEvent::Change => cx.notify(),
+                            InputEvent::PressEnter { .. } => this.activate_first(window, cx),
+                            _ => {}
+                        },
+                    )
+                });
+                MenuView {
+                    items,
+                    search,
+                    _search_subscription: search_subscription,
+                    focus_handle,
+                    search_focused: false,
+                    dock_window,
+                    activation_subscription: None,
+                    has_been_active: false,
+                    closed: false,
+                }
             })
         })
         .detach_and_log_err(cx);
@@ -1016,24 +1293,12 @@ impl DockView {
                 self.dispose();
                 cx.quit();
             }
+            MenuCommand::ComboSelect(selected) => {
+                if let Some(callback) = self.pending_combo_callback.take() {
+                    callback(self, cx, selected);
+                }
+            }
         }
-        cx.notify();
-    }
-
-    pub fn plugin_key_input(
-        &mut self,
-        plugin_id: &'static str,
-        event: &gpui::KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(plugin) = self
-            .plugins
-            .iter_mut()
-            .find(|plugin| plugin.id() == plugin_id)
-        {
-            plugin.text_input(event, cx);
-        }
-        self.save_config();
         cx.notify();
     }
 
@@ -1162,13 +1427,21 @@ impl DockView {
             bar
         };
 
-        let mut details = div().flex().items_center().gap(px(8.)).h(px(18.));
+        let mut details = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(18.))
+            .font_family(font::PILL_FAMILY())
+            .font_weight(font::DETAIL_WEIGHT())
+            .text_size(px(10.));
         if !summary.subtext.is_empty() {
             let value = summary.subtext_value.clone();
             let mut label = div()
                 .id("header-subtext")
                 .text_size(px(10.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_family(font::PILL_FAMILY())
+                .font_weight(font::DETAIL_WEIGHT())
                 .text_color(color::TEXT_SECONDARY())
                 .child(summary.subtext.clone());
             if !value.is_empty() {
@@ -1226,7 +1499,8 @@ impl DockView {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(font::PILL_FAMILY())
+                            .font_weight(font::DETAIL_WEIGHT())
                             .text_color(color::TEXT_SECONDARY())
                             .child(temperature.clone()),
                     ),
@@ -1247,7 +1521,8 @@ impl DockView {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(font::PILL_FAMILY())
+                            .font_weight(font::DETAIL_WEIGHT())
                             .text_color(color::TEXT_SECONDARY())
                             .child(down.clone()),
                     ),
@@ -1266,7 +1541,8 @@ impl DockView {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(font::PILL_FAMILY())
+                            .font_weight(font::DETAIL_WEIGHT())
                             .text_color(color::TEXT_SECONDARY())
                             .child(up.clone()),
                     ),
@@ -1277,7 +1553,8 @@ impl DockView {
             let mut label = div()
                 .id("header-currency")
                 .text_size(px(10.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_family(font::PILL_FAMILY())
+                .font_weight(font::DETAIL_WEIGHT())
                 .text_color(color::TEXT_SECONDARY())
                 .child(summary.currency.clone());
             if !value.is_empty() {
@@ -1379,7 +1656,9 @@ impl DockView {
         let ids: Vec<&'static str> = self
             .plugins
             .iter()
-            .filter(|plugin| active.is_none_or(|id| plugin.id() == id))
+            .filter(|plugin| {
+                active.map_or_else(|| self.tile_enabled(plugin.id()), |id| plugin.id() == id)
+            })
             .map(|plugin| plugin.id())
             .collect();
         let mut tiles = Vec::new();
@@ -1453,6 +1732,18 @@ impl DockView {
     fn render_footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let grip = div()
             .id("resize-grip")
+            .cursor(if self.expanded_upward {
+                CursorStyle::ResizeUpRightDownLeft
+            } else {
+                CursorStyle::ResizeUpLeftDownRight
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.begin_resize(event.position);
+                }),
+            )
             .size(px(28.))
             .flex()
             .items_center()
@@ -1485,15 +1776,12 @@ impl DockView {
             )
             .on_click(cx.listener(|this, _event, window, cx| {
                 cx.stop_propagation();
-                let height = this.visual_height.max(COLLAPSED_HEIGHT);
-                let menu_height = (this.plugins.len() as f32 * 26.0 + 43.0).min(260.0);
-                let y = if this.expanded_upward {
-                    let offset = (f32::from(window.bounds().size.height) - height).max(0.0);
-                    offset + FOOTER_HEIGHT + 2.0
-                } else {
-                    (height - 36.0 - menu_height).max(8.0)
-                };
-                this.open_toggles_menu(point(px(8.), px(y)), window, cx);
+                if !this.expanded {
+                    this.toggle_expand(window, cx);
+                }
+                if this.settings_panel.is_none() {
+                    this.open_settings(window, cx);
+                }
             }));
 
         div()
@@ -1627,8 +1915,8 @@ fn menu_height(items: &[ContextMenuItem]) -> f32 {
 
 struct MenuView {
     items: Vec<ContextMenuItem>,
-    query: String,
-    searchable: bool,
+    search: Option<gpui::Entity<InputState>>,
+    _search_subscription: Option<Subscription>,
     focus_handle: FocusHandle,
     search_focused: bool,
     dock_window: WindowHandle<DockView>,
@@ -1668,6 +1956,25 @@ impl MenuView {
         self.remove_after_hide(window, cx);
     }
 
+    fn query(&self, cx: &App) -> String {
+        self.search
+            .as_ref()
+            .map(|input| input.read(cx).value().to_lowercase())
+            .unwrap_or_default()
+    }
+
+    fn activate_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = ranked_menu_items(&self.items, &self.query(cx))
+            .into_iter()
+            .find_map(|index| {
+                let item = &self.items[index];
+                (!item.disabled).then(|| item.command.clone()).flatten()
+            });
+        if let Some(command) = command {
+            self.activate(command, window, cx);
+        }
+    }
+
     fn activate(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
@@ -1700,19 +2007,18 @@ impl Render for MenuView {
                     }
                 }));
         }
-        if self.searchable && !self.search_focused {
+        if let Some(search) = self.search.clone().filter(|_| !self.search_focused) {
             self.search_focused = true;
-            let focus_handle = self.focus_handle.clone();
             // The focus node is registered while this frame paints, so focusing
             // now is a no-op. Defer until the searchable menu can receive keys.
             cx.on_next_frame(window, move |this, window, cx| {
                 if !this.closed {
-                    focus_handle.focus(window, cx);
+                    search.update(cx, |input, cx| input.focus(window, cx));
                 }
             });
         }
 
-        let query = self.query.to_lowercase();
+        let query = self.query(cx);
         let mut panel = div()
             .id("menu-scroll")
             .size_full()
@@ -1728,73 +2034,11 @@ impl Render for MenuView {
             .font_family(font::FAMILY())
             .text_color(color::TEXT_PRIMARY())
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if !this.searchable {
-                    return;
-                }
-                let key = event.keystroke.key.as_str();
-                let mods = &event.keystroke.modifiers;
-                match key {
-                    "escape" => this.close(window, cx),
-                    "backspace" => {
-                        this.query.pop();
-                        cx.notify();
-                    }
-                    "enter" => {
-                        let query = this.query.to_lowercase();
-                        let command =
-                            ranked_menu_items(&this.items, &query)
-                                .into_iter()
-                                .find_map(|index| {
-                                    let item = &this.items[index];
-                                    if item.disabled {
-                                        None
-                                    } else {
-                                        item.command.clone()
-                                    }
-                                });
-                        if let Some(command) = command {
-                            this.activate(command, window, cx);
-                        }
-                    }
-                    _ => {
-                        if mods.control || mods.platform || mods.alt {
-                            return;
-                        }
-                        // GPUI puts the typed glyph in key_char ("A", " ") and the
-                        // key name in key ("a", "space"). Reading key drops shifted
-                        // characters and never sees a focused target.
-                        if let Some(text) = event.keystroke.key_char.as_deref() {
-                            if !text.is_empty() && !text.chars().any(|ch| ch.is_control()) {
-                                this.query.push_str(text);
-                                cx.notify();
-                            }
-                        }
-                    }
-                }
-            }));
-        if self.searchable {
-            let hint = if self.query.is_empty() {
-                "Type to search".to_string()
-            } else {
-                self.query.clone()
-            };
-            panel = panel.child(
-                div()
-                    .h(px(26.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .text_size(font::MENU_SIZE())
-                    .text_color(if self.query.is_empty() {
-                        color::TEXT_MUTED()
-                    } else {
-                        color::TEXT_PRIMARY()
-                    })
-                    .child(hint),
-            );
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)));
+        if let Some(search) = &self.search {
+            panel = panel.child(div().px(px(4.)).pb(px(2.)).child(widgets::text_field(search)));
         }
-        let visible: Vec<usize> = if self.searchable && !query.is_empty() {
+        let visible: Vec<usize> = if !query.is_empty() {
             ranked_menu_items(&self.items, &query)
         } else {
             (0..self.items.len()).collect()
@@ -1869,44 +2113,89 @@ impl Render for DockView {
             self.expand(window, cx);
         }
         self.advance_reveal(window);
-        if self.settle_pending {
-            self.settle_pending = false;
-            if let Some((target, rect)) = self.settle_bounds(window) {
-                cx.spawn(async move |_this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1))
-                        .await;
-                    chrome::set_window_rect_now(target, rect);
-                })
-                .detach();
-            }
+        for plugin in self.plugins.iter_mut() {
+            plugin.sync_inputs(window, cx);
+        }
+        let topmost = self.config.borrow().get_bool(&["app", "always_on_top"]) == Some(true);
+        if self.window_ready && self.topmost != Some(topmost) {
+            chrome::set_topmost(window, topmost);
+            self.topmost = Some(topmost);
         }
         let upward = self.expanded_upward;
         let visual_height = self.visual_height.max(COLLAPSED_HEIGHT);
-        let visible_px = (visual_height * window.scale_factor()).round() as i32;
-        chrome::set_visible_height(visible_px, upward);
-        chrome::set_visible_region(window, visible_px, upward);
+        let width = self.logical_width;
+        let scale = window.scale_factor();
+        let visible_w = (width * scale).round() as i32;
+        let visible_h = (visual_height * scale).round() as i32;
+        let radius_px = f32::from(theme::radius::ROOT) * scale;
+        if let Some(apply) = chrome::region_update(
+            window,
+            visible_w,
+            visible_h,
+            upward,
+            radius_px.round() as i32,
+        ) {
+            cx.spawn(async move |_, _| apply()).detach();
+        }
+        {
+            let cfg = self.config.borrow();
+            let backdrop_name = cfg
+                .get(&["app", "backdrop"])
+                .and_then(|v| v.as_str())
+                .unwrap_or("mica")
+                .to_string();
+            let theme_name = cfg
+                .get(&["app", "theme"])
+                .and_then(|v| v.as_str())
+                .unwrap_or("dark")
+                .to_string();
+            drop(cfg);
+            chrome::set_backdrop(window, &backdrop_name, theme_name != "light");
+            if let Some(target) = chrome::window_target(window) {
+                let total_h = (f32::from(window.bounds().size.height) * scale).round();
+                let top = if upward {
+                    (total_h - visible_h as f32).max(0.0)
+                } else {
+                    0.0
+                };
+                crate::glass::update(
+                    target.hwnd(),
+                    crate::glass::GlassBackdrop::from_config(&backdrop_name),
+                    theme_name != "light",
+                    [0.0, top, visible_w as f32, visible_h as f32],
+                    radius_px,
+                );
+            }
+        }
         let header = self.render_header(cx);
-        // The content is laid out at its final expanded height and pinned to the
-        // stable edge. Expansion/collapse animates only the clipped viewport layer;
-        // the native window (the envelope) never moves or resizes, so no frame can
-        // be composed with stale geometry.
-        let stack_height = if self.shows_content() {
-            self.layout_height
-                .max(self.visual_height)
-                .max(COLLAPSED_HEIGHT)
-        } else {
-            COLLAPSED_HEIGHT
-        };
+        let mut root_bg = color::ROOT_BG();
+        {
+            let cfg = self.config.borrow();
+            let backdrop_name = cfg
+                .get(&["app", "backdrop"])
+                .and_then(|v| v.as_str())
+                .unwrap_or("mica");
+            let opacity_val = cfg
+                .get(&["app", "opacity"])
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.86);
+            root_bg.a = match backdrop_name.to_ascii_lowercase().as_str() {
+                "none" => 0.0,
+                "solid" => opacity_val.clamp(0.2, 1.0),
+                _ => self.glass_root_alpha(opacity_val),
+            } as f32;
+            theme::override_root_bg_alpha(root_bg.a);
+        }
         let mut panel = div()
             .id("dock-panel")
             .absolute()
-            .w_full()
-            .h(px(stack_height))
+            .left_0()
+            .w(px(width))
+            .h(px(visual_height))
             .flex()
             .flex_col()
             .rounded(radius::ROOT)
-            .bg(color::ROOT_BG())
+            .bg(root_bg)
             .overflow_hidden()
             .font_family(font::FAMILY())
             .text_color(color::TEXT_PRIMARY())
@@ -1917,15 +2206,21 @@ impl Render for DockView {
                 }),
             );
         panel = if upward {
-            panel.bottom_0()
+            // Keep the header on screen while the panel is shorter than its content.
+            panel.bottom_0().justify_end()
         } else {
             panel.top_0()
         };
 
         if self.shows_content() {
             let tiles = self.render_tiles(cx);
+            let content: AnyElement = if self.settings_panel.is_some() {
+                render_settings_panel(self, Rc::clone(&self.config), cx)
+            } else {
+                div().children(tiles).into_any_element()
+            };
             let mut scroll = div()
-                .id("tiles-scroll")
+                .id("content-scroll")
                 .flex_1()
                 .min_h(px(0.))
                 .flex()
@@ -1933,7 +2228,7 @@ impl Render for DockView {
                 .gap(px(TILE_GAP))
                 .px(px(6.))
                 .overflow_y_scroll()
-                .children(tiles);
+                .child(content);
             scroll = if upward {
                 scroll.pt(px(6.)).pb(px(0.))
             } else {
@@ -1949,23 +2244,36 @@ impl Render for DockView {
             panel = panel.child(header);
         }
 
-        let mut viewport = div()
-            .id("dock-viewport")
-            .absolute()
-            .w_full()
-            .h(px(visual_height))
-            .overflow_hidden()
-            .child(panel);
-        viewport = if upward {
-            viewport.bottom_0()
-        } else {
-            viewport.top_0()
-        };
+        // Registered on the window so the drag keeps tracking outside the dock.
+        let weak = cx.weak_entity();
+        let resize_tracker = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moved = weak.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, cx| {
+                    moved
+                        .update(cx, |this, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.update_resize(event.position, window, cx);
+                            } else {
+                                this.end_resize(window, cx);
+                            }
+                        })
+                        .ok();
+                });
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, window, cx| {
+                    weak.update(cx, |this, cx| this.end_resize(window, cx)).ok();
+                });
+            },
+        )
+        .absolute()
+        .size(px(0.));
         div()
             .id("dock-root")
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(viewport)
+            .child(panel)
+            .child(resize_tracker)
     }
 }

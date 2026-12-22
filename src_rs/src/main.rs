@@ -8,6 +8,7 @@
 mod chrome;
 mod config;
 mod diagnostics;
+mod glass;
 #[path = "battery_history.rs"]
 mod history;
 mod hid_util;
@@ -16,6 +17,7 @@ mod icons;
 mod model;
 mod plugin;
 mod plugins;
+mod settings;
 mod theme;
 mod widgets;
 mod window;
@@ -97,26 +99,13 @@ fn main() {
             tracing::warn!(%error, "failed to load embedded IBM Plex Sans");
         }
         let (anchor, expanded_height, display_id) = window::restore_geometry(&config.borrow(), cx);
-        let focus_handle = cx.focus_handle();
-        let obs_url_focus = cx.focus_handle();
-        let obs_key_focus = cx.focus_handle();
-        let all_plugins = plugins::all(
-            Rc::clone(&config),
-            runtime.handle(),
-            focus_handle,
-            obs_url_focus,
-            obs_key_focus,
-        );
+        gpui_component::init(cx);
         let view_config = Rc::clone(&config);
+        let plugin_runtime = runtime.handle().clone();
         let view_hotkeys = Arc::clone(&hotkey_queue);
 
-        // Fixed window envelope: expand/collapse only animates a clipped content
-        // layer inside it, so the native window never moves or resizes mid-animation.
-        let envelope = if expanded_height > 0.0 {
-            expanded_height
-        } else {
-            window::envelope_height(&all_plugins, expanded_height)
-        };
+        // The window is a fixed envelope; the dock is a rounded shape inside it that
+        // expands and resizes without the native window moving.
         let displays = cx.displays();
         let area = display_id
             .and_then(|wanted| displays.iter().find(|display| display.id() == wanted))
@@ -124,15 +113,9 @@ fn main() {
             .map(|display| display.visible_bounds())
             .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.))));
         let (initial_upward, envelope_bounds) =
-            window::initial_window_layout(anchor, envelope, area);
-        // Downward docks open at the mini size and grow from a fixed top edge.
-        // Upward docks open at the full envelope (clipped to the mini strip) so
-        // expanding never has to move the window's top edge.
-        let bounds = if initial_upward {
-            envelope_bounds
-        } else {
-            anchor
-        };
+            window::initial_window_layout(anchor, area);
+        let bounds = envelope_bounds;
+        let dock_width = f32::from(anchor.size.width);
 
         cx.open_window(
             WindowOptions {
@@ -142,9 +125,7 @@ fn main() {
                 show: true,
                 kind: WindowKind::PopUp,
                 is_movable: true,
-                // Native resizing is enabled while expanded; the window subclass
-                // suppresses edge hits while collapsed so it cannot grow into a void.
-                is_resizable: true,
+                is_resizable: false,
                 is_minimizable: false,
                 window_background: chrome::backdrop(),
                 app_id: Some("pyrodock".into()),
@@ -153,6 +134,8 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                let all_plugins =
+                    plugins::all(Rc::clone(&view_config), &plugin_runtime, window, cx);
                 let view = cx.new(|cx| {
                     DockView::new(
                         cx,
@@ -161,6 +144,7 @@ fn main() {
                         expanded_height,
                         initial_upward,
                         bounds,
+                        dock_width,
                         view_hotkeys,
                     )
                 });

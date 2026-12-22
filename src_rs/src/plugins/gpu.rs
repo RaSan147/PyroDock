@@ -529,6 +529,7 @@ impl Plugin for GpuPlugin {
             let _ = join.join();
         }
     }
+
 }
 
 fn threshold_status(percent: f32) -> Status {

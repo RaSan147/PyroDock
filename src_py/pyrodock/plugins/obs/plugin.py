@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...ui.theme import Colors
 from ...ui.widgets import Tile
 from .controller import AsyncRunner, ObsController
@@ -51,6 +51,43 @@ class ObsPlugin(Plugin):
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
         self._notice_timer.timeout.connect(self._clear_notice)
+        self._poll()
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "host",
+                "Host",
+                "text",
+                "OBS WebSocket server host.",
+                default="127.0.0.1",
+                placeholder="127.0.0.1",
+            ),
+            SettingField(
+                "port",
+                "Port",
+                "int",
+                "OBS WebSocket port.",
+                minimum=1,
+                maximum=65535,
+                step=1,
+                default=4455,
+            ),
+            SettingField(
+                "password",
+                "Password",
+                "password",
+                "OBS WebSocket authentication password.",
+                default="",
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        host = str(values.get("host", self._controller.host or "127.0.0.1"))
+        port = int(values.get("port", self._controller.port or 4455))
+        password = str(values.get("password", self._controller.password))
+        self._controller.update_connection_settings(host, port, password)
         self._poll()
 
     def create_tile(self) -> Tile:

@@ -7,12 +7,14 @@ from PySide6.QtWidgets import QApplication
 
 from .config import Config
 from .core.loader import load_plugins
+from .ui.theme import load_plex
 from .ui.window import DockWindow
 
 
 class App:
     def __init__(self, config_path: Path):
         self._qapp = QApplication(sys.argv)
+        load_plex()
         self._qapp.setApplicationName("pyrodock")
         self._qapp.setQuitOnLastWindowClosed(True)
 

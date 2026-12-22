@@ -5,7 +5,7 @@ from collections import deque
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QMenu
 
-from ...core.plugin import Plugin, PluginContext
+from ...core.plugin import Plugin, PluginContext, SettingField
 from ...core.sampler import PeriodicSampler
 from ...ui.chart import HISTORY_LENGTH, SAMPLE_INTERVAL_SECONDS, HistoryChart
 from ...ui.theme import Colors
@@ -61,18 +61,61 @@ class GpuPlugin(Plugin):
         self._snapshots: list[dict] = []
         self._gpu_available = False
         self._mode = ctx.config.get("mode", default="merged")
+        self._interval = float(
+            ctx.config.get("sample_interval_seconds", default=SAMPLE_INTERVAL_SECONDS)
+        )
         self._history: deque[tuple[float, float, float, float | None]] = deque(
             maxlen=HISTORY_LENGTH + 1
         )
         self._chart: HistoryChart | None = None
         self._sampler = PeriodicSampler(
             self._sample,
-            SAMPLE_INTERVAL_SECONDS,
+            self._interval,
             "gpu-monitor",
             self,
         )
         self._sampler.sample_ready.connect(self._apply_sample)
         self._sampler.start()
+
+    def settings_fields(self) -> tuple[SettingField, ...]:
+        return (
+            SettingField(
+                "sample_interval_seconds",
+                "Sample interval",
+                "float",
+                "How often GPU metrics are sampled.",
+                minimum=0.25,
+                maximum=5.0,
+                step=0.25,
+                default=SAMPLE_INTERVAL_SECONDS,
+            ),
+        )
+
+    def apply_settings(self, values: dict[str, object]) -> None:
+        super().apply_settings(values)
+        interval = float(values.get("sample_interval_seconds", self._interval))
+        if interval != self._interval:
+            self._set_interval(interval)
+
+    def retheme(self) -> None:
+        if self._chart is not None:
+            self._chart.set_series_colors(
+                [Colors.ACCENT, Colors.WARNING, Colors.DANGER]
+            )
+
+    def _set_interval(self, interval: float) -> None:
+        self._interval = interval
+        self._sampler.stop()
+        self._sampler = PeriodicSampler(
+            self._sample,
+            interval,
+            "gpu-monitor",
+            self,
+        )
+        self._sampler.sample_ready.connect(self._apply_sample)
+        self._sampler.start()
+        if self._chart is not None:
+            self._chart.set_sample_interval(interval)
 
     def create_tile(self) -> Tile:
         tile = Tile(self.icon)
@@ -86,7 +129,7 @@ class GpuPlugin(Plugin):
             ],
             "0–100% / °C",
             history_len=HISTORY_LENGTH,
-            sample_interval=SAMPLE_INTERVAL_SECONDS,
+            sample_interval=self._interval,
         )
         tile.add_detail_widget(self._chart)
         self._tile = tile

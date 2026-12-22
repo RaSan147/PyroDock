@@ -1,28 +1,71 @@
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, RwLock};
 
 use gpui::{FontWeight, Pixels, Rgba, px};
 
-static COLOR_OVERRIDES: OnceLock<HashMap<String, Rgba>> = OnceLock::new();
-static FONT_OVERRIDES: OnceLock<HashMap<String, String>> = OnceLock::new();
-static SIZE_OVERRIDES: OnceLock<HashMap<String, f32>> = OnceLock::new();
+static COLOR_OVERRIDES: LazyLock<RwLock<HashMap<String, Rgba>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+static FONT_OVERRIDES: LazyLock<RwLock<HashMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+static SIZE_OVERRIDES: LazyLock<RwLock<HashMap<String, f32>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
-pub fn set_config_overrides(colors: HashMap<String, Rgba>, fonts: HashMap<String, String>, sizes: HashMap<String, f32>) {
-    let _ = COLOR_OVERRIDES.set(colors);
-    let _ = FONT_OVERRIDES.set(fonts);
-    let _ = SIZE_OVERRIDES.set(sizes);
+pub fn set_config_overrides(
+    colors: HashMap<String, Rgba>,
+    fonts: HashMap<String, String>,
+    sizes: HashMap<String, f32>,
+) {
+    if let Ok(mut m) = COLOR_OVERRIDES.write() {
+        m.clear();
+        m.extend(colors);
+    }
+    if let Ok(mut m) = FONT_OVERRIDES.write() {
+        m.clear();
+        m.extend(fonts);
+    }
+    if let Ok(mut m) = SIZE_OVERRIDES.write() {
+        m.clear();
+        m.extend(sizes);
+    }
+}
+
+/// Update only the root_bg alpha in the override map so `color::ROOT_BG()`
+/// returns the correct value even before `apply_theme` has been called
+/// (e.g. first launch / restart before any appearance change).
+pub fn override_root_bg_alpha(alpha: f32) {
+    if let Ok(mut m) = COLOR_OVERRIDES.write() {
+        let bg = m
+            .entry("root_bg".to_string())
+            .or_insert(rgb_const(0x0e, 0x10, 0x15));
+        bg.a = alpha;
+    }
 }
 
 fn color_override(key: &str, default: Rgba) -> Rgba {
-    COLOR_OVERRIDES.get().and_then(|m| m.get(key)).copied().unwrap_or(default)
+    if let Ok(m) = COLOR_OVERRIDES.read() {
+        if let Some(v) = m.get(key) {
+            return *v;
+        }
+    }
+    default
 }
 
-fn font_override<'a>(key: &'a str, default: &'a str) -> &'a str {
-    FONT_OVERRIDES.get().and_then(|m| m.get(key)).map(|s| s.as_str()).unwrap_or(default)
+fn font_override(key: &str, default: &str) -> String {
+    if let Ok(m) = FONT_OVERRIDES.read() {
+        if let Some(s) = m.get(key) {
+            return s.clone();
+        }
+    }
+    default.to_string()
 }
 
 fn size_override(key: &str, default: f32) -> f32 {
-    SIZE_OVERRIDES.get().and_then(|m| m.get(key)).copied().unwrap_or(default)
+    if let Ok(m) = SIZE_OVERRIDES.read() {
+        if let Some(v) = m.get(key) {
+            return *v;
+        }
+    }
+    default
 }
 
 const fn rgb_const(r: u8, g: u8, b: u8) -> Rgba {
@@ -71,13 +114,19 @@ pub mod color {
     }
 
     pub fn ROOT_BG() -> Rgba {
-        color_override("root_bg", rgb_const(0x12, 0x14, 0x17))
+        color_override("root_bg", rgb_const(0x0e, 0x10, 0x15))
+    }
+    pub fn ROOT_SURFACE() -> Rgba {
+        color_override("root_surface", rgb_const(0x14, 0x17, 0x1e))
     }
     pub fn TILE_BG() -> Rgba {
         color_override("tile_bg", rgba_const(0xff, 0xff, 0xff, 0x09))
     }
     pub fn TILE_BORDER() -> Rgba {
         color_override("tile_border", rgba_const(0xff, 0xff, 0xff, 0x0f))
+    }
+    pub fn TILE_BG_HOVER() -> Rgba {
+        color_override("tile_bg_hover", rgba_const(0xff, 0xff, 0xff, 0x16))
     }
     pub fn BTN_BG() -> Rgba {
         color_override("btn_bg", rgba_const(0xff, 0xff, 0xff, 0x0d))
@@ -150,12 +199,10 @@ pub mod font {
     #![allow(non_snake_case)]
     use super::*;
 
-    pub fn FAMILY() -> &'static str {
-        font_override("font_family", "IBM Plex Sans")
+    pub fn FAMILY() -> String {
+        font_override("font_family", "Segoe UI")
     }
-    /// IBM Plex Sans has tabular digits (and figure space) in every weight, so
-    /// right-aligned dynamic numbers do not change the width of their container.
-    pub fn PILL_FAMILY() -> &'static str {
+    pub fn PILL_FAMILY() -> String {
         font_override("font_pill_family", "IBM Plex Sans")
     }
     pub fn TITLE_SIZE() -> Pixels {
@@ -174,6 +221,61 @@ pub mod font {
         FontWeight::SEMIBOLD
     }
     pub fn PILL_WEIGHT() -> FontWeight {
+        FontWeight::NORMAL
+    }
+    /// Second-line stats. Medium is a real face, not a synthesized bold.
+    pub fn DETAIL_WEIGHT() -> FontWeight {
         FontWeight::MEDIUM
     }
+}
+
+/// Accent color choices mirrored by the settings UI.
+pub const ACCENT_CHOICES: [(&str, &str, Rgba); 5] = [
+    ("blue", "Blue", rgb_const(0x60, 0xa5, 0xfa)),
+    ("violet", "Violet", rgb_const(0xa7, 0x8b, 0xfa)),
+    ("emerald", "Emerald", rgb_const(0x34, 0xd3, 0x99)),
+    ("amber", "Amber", rgb_const(0xfb, 0xbf, 0x24)),
+    ("rose", "Rose", rgb_const(0xfb, 0x71, 0x85)),
+];
+
+/// Theme preference choices.
+pub const THEME_CHOICES: [(&str, &str); 3] = [
+    ("dark", "Dark"),
+    ("light", "Light"),
+    ("system", "System"),
+];
+
+/// Backdrop choices.
+pub const BACKDROP_CHOICES: [(&str, &str); 5] = [
+    ("mica", "Mica"),
+    ("acrylic", "Acrylic"),
+    ("solid", "Solid"),
+    ("hyperglass", "HyperGlass"),
+    ("none", "None"),
+];
+
+/// Returns the base color overrides for a given theme name.
+pub fn theme_colors(theme: &str) -> HashMap<String, Rgba> {
+    let mut m = HashMap::new();
+    let is_dark = theme != "light";
+    if is_dark {
+        m.insert("root_bg".to_string(), rgb_const(0x0e, 0x10, 0x15));
+        m.insert("text_primary".to_string(), rgb_const(0xf1, 0xf3, 0xf7));
+        m.insert("text_secondary".to_string(), rgb_const(0x9a, 0xa3, 0xb2));
+        m.insert("text_muted".to_string(), rgb_const(0x5e, 0x67, 0x78));
+        m.insert("menu_bg".to_string(), rgba_const(0x16, 0x18, 0x1d, 0xf5));
+        m.insert("menu_border".to_string(), rgba_const(0xff, 0xff, 0xff, 0x1f));
+        m.insert("menu_item_selected".to_string(), rgba_const(0xff, 0xff, 0xff, 0x1a));
+        m.insert("menu_separator".to_string(), rgba_const(0xff, 0xff, 0xff, 0x14));
+    } else {
+        m.insert("root_bg".to_string(), rgb_const(0xee, 0xf1, 0xf6));
+        m.insert("text_primary".to_string(), rgb_const(0x14, 0x18, 0x21));
+        m.insert("text_secondary".to_string(), rgb_const(0x37, 0x41, 0x51));
+        m.insert("text_muted".to_string(), rgb_const(0x5b, 0x64, 0x72));
+        m.insert("menu_bg".to_string(), rgba_const(0xf8, 0xf9, 0xfb, 0xf8));
+        m.insert("menu_border".to_string(), rgba_const(0x00, 0x00, 0x00, 0x18));
+        m.insert("menu_item_selected".to_string(), rgba_const(0x00, 0x00, 0x00, 0x10));
+        m.insert("menu_separator".to_string(), rgba_const(0x00, 0x00, 0x00, 0x10));
+    }
+    m
 }

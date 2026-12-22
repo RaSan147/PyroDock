@@ -9,12 +9,19 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QContextMenuEvent, QGuiApplication
+from PySide6.QtGui import (
+    QColor,
+    QContextMenuEvent,
+    QGuiApplication,
+    QPainter,
+    QPainterPath,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QMenu,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -22,9 +29,14 @@ from PySide6.QtWidgets import (
 from ..config import Config
 from ..core.plugin import Plugin, PluginContext
 from .chrome import apply_backdrop
-from .icons import get_icon
-from .theme import Colors, STYLESHEET
-from .widgets import Header, Pill, ResizeHandle, Tile
+from .settings import SettingsPanel
+from .theme import (
+    Colors,
+    apply_theme_colors,
+    bg_with_alpha,
+    build_stylesheet,
+)
+from .widgets import ActionButton, Header, Pill, ResizeHandle, Tile
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +61,11 @@ class DockWindow(QWidget):
         self._expanded = False
         self._expanded_upward = False
         self._expanded_height = 0
+        self._animations = True
+        self._pill_action = "plugin"
+        self._settings_panel: SettingsPanel | None = None
+        self._stack: QStackedWidget | None = None
+        self._tiles_scroll: QScrollArea | None = None
 
         self.setWindowTitle("PyroDock")
         QApplication.setQuitOnLastWindowClosed(False)
@@ -60,7 +77,27 @@ class DockWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(MIN_WIDTH, COLLAPSED_HEIGHT)
         self.setMaximumWidth(MAX_WIDTH)
-        self.setStyleSheet(STYLESHEET)
+        theme = str(self._config.get("app", "theme", default="dark"))
+        accent = str(self._config.get("app", "accent", default="blue"))
+        self._opacity = float(self._config.get("app", "opacity", default=0.86))
+        self._backdrop = str(
+            self._config.get("app", "backdrop", default="mica")
+        )
+        self._animations = bool(
+            self._config.get("app", "animations", default=True)
+        )
+        self._pill_action = str(
+            self._config.get("app", "pill_action", default="plugin")
+        )
+        apply_theme_colors(theme, accent)
+        # Keep WA_TranslucentBackground enabled once for the lifetime of the
+        # window so switching backdrop modes never recreates/glitches the
+        # native surface. paintEvent fills the rounded rect with >=1 alpha so
+        # no interior pixel is click-through.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet(
+            build_stylesheet(self._opacity, self._animations, self._backdrop)
+        )
         self.setObjectName("Root")
 
         self._build_shell()
@@ -71,6 +108,7 @@ class DockWindow(QWidget):
         m = QMenu(self)
         m.addAction("Collapse" if self._expanded else "Expand", self._toggle_expanded)
         m.addSeparator()
+        m.addAction("Settings", self.open_settings)
         pills_menu = m.addMenu("Pills")
         self._add_pill_actions(pills_menu)
         m.addSeparator()
@@ -87,19 +125,28 @@ class DockWindow(QWidget):
         self._tiles_layout.setContentsMargins(6, 0, 6, 6)
         self._tiles_layout.setSpacing(TILE_GAP)
 
-        self._scroll = QScrollArea()
-        self._scroll.setWidget(self._tiles_host)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._scroll.setObjectName("TileScroll")
-        self._scroll.setStyleSheet("QScrollArea, QWidget { background: transparent; }")
-        self._scroll.verticalScrollBar().setSingleStep(30)
-        self._scroll.setVisible(False)
+        self._tiles_scroll = QScrollArea()
+        self._tiles_scroll.setWidget(self._tiles_host)
+        self._tiles_scroll.setWidgetResizable(True)
+        self._tiles_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._tiles_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._tiles_scroll.setObjectName("TileScroll")
+        self._tiles_scroll.setStyleSheet("QScrollArea, QWidget { background: transparent; }")
+        self._tiles_scroll.verticalScrollBar().setSingleStep(30)
+        self._tiles_scroll.setVisible(False)
+
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._tiles_scroll)
+        # Hidden while collapsed; shown (with tiles or settings) on expand so
+        # the stack container never overlays the collapsed bar.
+        self._stack.setVisible(False)
 
         self._footer = QWidget()
         footer = QHBoxLayout(self._footer)
-        footer.setContentsMargins(0, 0, 5, 2)
+        footer.setContentsMargins(8, 0, 5, 2)
+        self._settings_button = ActionButton("settings", "Settings", self)
+        self._settings_button.clicked.connect(self.open_settings)
+        footer.addWidget(self._settings_button)
         footer.addStretch(1)
         self._size_grip = ResizeHandle(self._footer)
         footer.addWidget(self._size_grip)
@@ -110,7 +157,7 @@ class DockWindow(QWidget):
         self._root_layout.setContentsMargins(0, 0, 0, 0)
         self._root_layout.setSpacing(0)
         self._root_layout.addWidget(self._header)
-        self._root_layout.addWidget(self._scroll)
+        self._root_layout.addWidget(self._stack)
         self._root_layout.addWidget(self._footer)
 
         self._anim = QPropertyAnimation(self, b"geometry")
@@ -160,8 +207,14 @@ class DockWindow(QWidget):
         self._refresh_pills()
         if not self._plugins:
             log.warning("no plugins loaded")
-        elif self._config.get("window", "expanded", default=False):
-            self._expand(animated=False)
+        else:
+            start_expanded = self._config.get(
+                "app", "start_expanded", default=None
+            )
+            if start_expanded is None:
+                start_expanded = self._config.get("window", "expanded", default=False)
+            if start_expanded:
+                self._expand(animated=False)
 
     def _refresh_pills(self) -> None:
         subtext = ""
@@ -231,8 +284,22 @@ class DockWindow(QWidget):
         for pid, tile in self._plugin_tiles.items():
             tile.setVisible(plugin_id is None or pid == plugin_id)
 
+    def _settings_open(self) -> bool:
+        return (
+            self._settings_panel is not None
+            and self._stack.currentWidget() is self._settings_panel
+        )
+
     def _on_pill_click(self, plugin: Plugin) -> None:
-        if self._expanded and self._active_plugin_id == plugin.id:
+        # A pill always leaves Settings for that plugin, never toggles it shut.
+        left_settings = self._settings_open()
+        if left_settings:
+            self._settings_panel.closed.emit()
+        if self._pill_action == "all":
+            self._show_only_plugin(None)
+            self._expand(animated=True, force_resize=True)
+            return
+        if not left_settings and self._expanded and self._active_plugin_id == plugin.id:
             self._collapse(animated=True)
             return
         self._show_only_plugin(plugin.id)
@@ -252,15 +319,108 @@ class DockWindow(QWidget):
             self._show_only_plugin(None)
             self._expand(animated=True)
 
+    def open_settings(self) -> None:
+        if self._settings_open():
+            self._settings_panel.closed.emit()
+            return
+        if not self._expanded:
+            self._show_only_plugin(None)
+            self._expand(animated=False)
+        if self._settings_panel is None:
+            self._settings_panel = SettingsPanel(
+                self, self._config, self._plugins, self
+            )
+            self._settings_panel.closed.connect(self._close_settings)
+            self._stack.addWidget(self._settings_panel)
+        self._stack.show()
+        self._footer.show()
+        self._stack.setCurrentWidget(self._settings_panel)
+        self._settings_button.setToolTip("Back to dock")
+
+    def _close_settings(self) -> None:
+        if self._expanded:
+            self._show_tiles_view()
+        else:
+            self._show_collapsed_view()
+        self._settings_button.setToolTip("Settings")
+        self._config.flush()
+
+    def apply_theme(
+        self,
+        theme: str | None = None,
+        accent: str | None = None,
+        opacity: float | None = None,
+        backdrop: str | None = None,
+    ) -> None:
+        theme = str(
+            theme or self._config.get("app", "theme", default="dark")
+        )
+        accent = str(
+            accent or self._config.get("app", "accent", default="blue")
+        )
+        self._opacity = float(
+            opacity
+            if opacity is not None
+            else self._config.get("app", "opacity", default=0.86)
+        )
+        self._backdrop = str(
+            backdrop or self._config.get("app", "backdrop", default="mica")
+        )
+        apply_theme_colors(theme, accent)
+        self.setStyleSheet(
+            build_stylesheet(self._opacity, self._animations, self._backdrop)
+        )
+        self._apply_backdrop()
+        self._retheme_all()
+        self.update()
+
+    def _retheme_all(self) -> None:
+        self._header.retheme()
+        self._settings_button.set_icon(
+            self._settings_button._icon_name, Colors.TEXT_SECONDARY
+        )
+        for tile in self._tiles:
+            tile.retheme()
+        for plugin in self._plugins:
+            retheme = getattr(plugin, "retheme", None)
+            if retheme is not None:
+                retheme()
+
+    def set_animations_enabled(self, enabled: bool) -> None:
+        self._animations = bool(enabled)
+        if not self._animations:
+            self._anim.stop()
+
+    def set_always_on_top(self, enabled: bool) -> None:
+        flags = self.windowFlags()
+        if enabled:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        else:
+            flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.show()
+
+    def set_pill_action(self, action: str) -> None:
+        self._pill_action = action
+
+    def _show_tiles_view(self) -> None:
+        self._stack.show()
+        self._tiles_scroll.show()
+        self._stack.setCurrentWidget(self._tiles_scroll)
+        self._footer.show()
+
+    def _show_collapsed_view(self) -> None:
+        self._stack.hide()
+        self._footer.hide()
+
     def _expand(self, animated: bool = True, force_resize: bool = False) -> None:
         if self._expanded and not force_resize:
             return
         self._expanded = True
-        self._header.chevron.setIcon(get_icon("chevron-up", Colors.TEXT_SECONDARY, 15))
+        self._header.set_chevron("chevron-up", 15)
         self._header.chevron.setToolTip("Collapse dock")
         self._header.chevron.setAccessibleName("Collapse dock")
-        self._scroll.setVisible(True)
-        self._footer.setVisible(True)
+        self._show_tiles_view()
 
         visible_tiles = [t for t in self._tiles if not t.isHidden()]
         content_h = (
@@ -271,23 +431,28 @@ class DockWindow(QWidget):
             + self._footer.height()
         )
         area = self._screen_work_area()
+        # Measure from the header's resting position, not the current top edge:
+        # an upward-expanded (or still animating) window's top is elsewhere.
+        anchor_y = self._anchor_y()
+        # The previous view's minimum height must not clamp a smaller one.
+        self.setMinimumHeight(COLLAPSED_HEIGHT)
         if self._active_plugin_id is not None:
             desired = max(120, content_h)
         else:
             desired = max(MIN_EXPANDED_HEIGHT, self._expanded_height or content_h)
-        space_below = area.bottom() - self.y() + 1
-        space_above = (self.y() + self.height()) - area.top()
+        space_below = area.bottom() - anchor_y + 1
+        space_above = anchor_y + COLLAPSED_HEIGHT - area.top()
 
         if space_below < desired and space_above > space_below:
             self._expanded_upward = True
             self._set_layout_order(upward=True)
             target = min(desired, max(COLLAPSED_HEIGHT, space_above))
-            target_y = (self.y() + self.height()) - target
+            target_y = anchor_y + COLLAPSED_HEIGHT - target
         else:
             self._expanded_upward = False
             self._set_layout_order(upward=False)
             target = min(desired, max(COLLAPSED_HEIGHT, space_below))
-            target_y = self.y()
+            target_y = anchor_y
 
         if self._active_plugin_id is None:
             self._expanded_height = target
@@ -296,19 +461,38 @@ class DockWindow(QWidget):
     def _collapse(self, animated: bool = True) -> None:
         if not self._expanded:
             return
+        target_y = self._anchor_y()
         self._expanded = False
         self.setMinimumHeight(COLLAPSED_HEIGHT)
-        self._header.chevron.setIcon(get_icon("chevron-down", Colors.TEXT_SECONDARY, 15))
+        self._header.set_chevron("chevron-down", 15)
         self._header.chevron.setToolTip("Expand dock")
         self._header.chevron.setAccessibleName("Expand dock")
         self._size_grip.setVisible(False)
-        target_y = (self.y() + self.height() - COLLAPSED_HEIGHT) if self._expanded_upward else self.y()
+        self._show_collapsed_view()
+        if self._expanded_upward:
+            # Switch the layout back to downward so the header (pills) sits at
+            # the top of the collapsed bar instead of being pushed below it.
+            self._expanded_upward = False
+            self._set_layout_order(upward=False)
         self._animate_height(COLLAPSED_HEIGHT, animated, target_y=target_y)
 
+    def _anchor_y(self) -> int:
+        """Top of the collapsed bar, wherever the window is headed."""
+        rect = self.geometry()
+        if self._anim.state() == QPropertyAnimation.State.Running:
+            rect = self._anim.endValue()
+        if self._expanded_upward:
+            return rect.y() + rect.height() - COLLAPSED_HEIGHT
+        return rect.y()
+
     def _set_layout_order(self, upward: bool) -> None:
-        for w in (self._header, self._scroll, self._footer):
+        for w in (self._header, self._stack, self._footer):
             self._root_layout.removeWidget(w)
-        order = (self._footer, self._scroll, self._header) if upward else (self._header, self._scroll, self._footer)
+        order = (
+            (self._footer, self._stack, self._header)
+            if upward
+            else (self._header, self._stack, self._footer)
+        )
         for w in order:
             self._root_layout.addWidget(w)
         self._tiles_layout.setContentsMargins(6, 6, 6, 0) if upward else self._tiles_layout.setContentsMargins(6, 0, 6, 6)
@@ -318,7 +502,7 @@ class DockWindow(QWidget):
         self._anim.stop()
         y = self.y() if target_y is None else target_y
         target = QRect(self.x(), y, self.width(), target_height)
-        if not animated:
+        if not animated or not self._animations:
             self.setGeometry(target)
             self._finish_resize_animation()
             return
@@ -330,9 +514,6 @@ class DockWindow(QWidget):
         if self._expanded:
             self.setMinimumHeight(min(MIN_EXPANDED_HEIGHT, self.height()))
             self._size_grip.setVisible(True)
-        else:
-            self._scroll.hide()
-            self._footer.hide()
 
     def _restore_geometry(self) -> None:
         geom = self._config.get("window", "geometry", default=None)
@@ -346,6 +527,8 @@ class DockWindow(QWidget):
             self.resize(max(MIN_WIDTH, min(MAX_WIDTH, w)), COLLAPSED_HEIGHT)
             if h >= MIN_EXPANDED_HEIGHT:
                 self._expanded_height = h
+            if QGuiApplication.screenAt(self.frameGeometry().center()) is None:
+                self._place_default()
             return
         self._place_default()
 
@@ -379,15 +562,15 @@ class DockWindow(QWidget):
     def _save_geometry(self) -> None:
         height = self._expanded_height or DEFAULT_EXPANDED_HEIGHT
         self._config.set(
-            [self.x(), self.y(), self.width(), height],
+            [self.x(), self._anchor_y(), self.width(), height],
             "window",
             "geometry",
         )
 
     def closeEvent(self, event) -> None:
         self._save_geometry()
-        self._config.set("window", "expanded", self._expanded)
-        self._config.save()
+        self._config.set(self._expanded, "window", "expanded")
+        self._config.flush()
         for plugin in self._plugins:
             try:
                 plugin.dispose()
@@ -396,6 +579,41 @@ class DockWindow(QWidget):
         super().closeEvent(event)
         QApplication.quit()
 
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.rect().adjusted(0, 0, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 8.0, 8.0)
+
+        bg = QColor(Colors.BG)
+        if self._backdrop == "none":
+            alpha = 1.0
+        elif self._backdrop == "solid":
+            alpha = max(0.35, min(1.0, self._opacity))
+        elif self._backdrop == "hyperglass":
+            t = max(0.0, min(1.0, (self._opacity - 0.65) / 0.35))
+            alpha = 0.04 + t * 0.42
+        else:
+            alpha = max(0.28, min(0.90, self._opacity * 0.62))
+        bg.setAlphaF(alpha)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg)
+        painter.drawPath(path)
+
+        border = QColor(255, 255, 255, 24) if Colors.BG.lower() != "#eef1f6" else QColor(15, 23, 42, 24)
+        painter.setPen(border)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.end()
+
     def _apply_backdrop(self) -> None:
-        style = apply_backdrop(self, style="auto")
+        if self._backdrop == "hyperglass":
+            t = max(0.0, min(1.0, (self._opacity - 0.65) / 0.35))
+            tint_alpha = 0.06 + t * 0.44
+        else:
+            tint_alpha = max(0.18, min(1.0, self._opacity * 0.65))
+        tint = bg_with_alpha(Colors.BG, tint_alpha)
+        style = apply_backdrop(self, style=self._backdrop, acrylic_tint=tint)
         log.debug("backdrop=%s", style)
